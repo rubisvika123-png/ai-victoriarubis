@@ -232,6 +232,48 @@ class T(unittest.TestCase):
 
 
 
+class RoomTest(unittest.TestCase):
+    """Vika 30.11: `grok <имя>` must work like the Claude tmux room — see what the agent does, talk to it."""
+    def test_live_log_shows_turn_steps_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Fake(tmp)
+            b.live("📩 Сообщение из Telegram: привет")
+            b.on_event("tool", "Read file")
+            b.on_event("text", "Смотрю")
+            b.on_event("text", " дальше")  # one «пишет ответ» per stretch of text
+            b.on_event("tool", "Run command")
+            b.live("✅ Ответил за 0 мин 5 с:\nстрока 1\nстрока 2")
+            lines = open(os.path.join(b.state_dir, "live.log"), encoding="utf-8").read().splitlines()
+            bodies = [l[9:] for l in lines]
+            self.assertEqual(bodies, ["📩 Сообщение из Telegram: привет", "🔧 Read file", "✍️ пишет ответ…",
+                                      "🔧 Run command", "✅ Ответил за 0 мин 5 с:", "строка 1", "строка 2"])
+            self.assertRegex(lines[0], r"^\d\d:\d\d:\d\d ")
+
+    def test_room_message_is_rendered_for_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Fake(tmp)
+            text = b.render({"kind": "room", "text": "почему ты молчишь?"})
+            self.assertIn("КОМНАТЫ НА СЕРВЕРЕ", text)
+            self.assertIn("почему ты молчишь?", text)
+            self.assertIn("journalctl -u grok-bridge@state", text)
+
+    def test_room_command_forward_busy_and_agents(self):
+        import grok_room, json
+        with tempfile.TemporaryDirectory() as tmp:
+            open(os.path.join(tmp, "techspec.env"), "w").close()
+            open(os.path.join(tmp, "marketer.env"), "w").close()
+            self.assertEqual(grok_room.agents(tmp), ["marketer", "techspec"])
+            self.assertTrue(grok_room.forward("techspec", "проверка\n", base=tmp))
+            self.assertFalse(grok_room.forward("techspec", "  \n", base=tmp))
+            items = [json.loads(l) for l in open(os.path.join(tmp, "state-techspec", "inbox.jsonl"))]
+            self.assertEqual(items, [{"kind": "room", "text": "проверка"}])
+            self.assertEqual(grok_room.busy_since(["10:00:00 ▶️ Агент запущен", "10:01:00 📩 Сообщение: x",
+                                                   "10:01:05 🔧 Read file"]), "10:01:00")
+            self.assertIsNone(grok_room.busy_since(["10:01:00 📩 Сообщение: x", "10:02:00 ✅ Ответил за 1 мин 0 с:",
+                                                    "         текст ответа"]))
+            self.assertIsNone(grok_room.busy_since([]))
+
+
 class VideoAlbumTest(unittest.TestCase):
     def test_video_and_album_become_one_prompt(self):
         import grok_bridge as gb
