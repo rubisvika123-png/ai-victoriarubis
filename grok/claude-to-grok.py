@@ -48,7 +48,8 @@ TEAM = os.environ.get("GROK_TEAM_DIR", "/root/grok-team")
 CONFIG = os.environ.get("GROK_TEAM_CONFIG", "/etc/grok-team.json")
 UNIT_DIR = os.environ.get("C2G_UNIT_DIR", "/etc/systemd/system")
 AGENT_BIN = os.path.join(HOME, ".local/bin/agent")
-SVC = os.environ.get("GROK_UNIT", "grok-bridge")  # systemd template name (tests on our server use another one)
+SVC = os.environ.get("GROK_UNIT", "grok-bridge")
+ROOM_CMD = os.environ.get("GROK_ROOM_CMD", "/usr/local/bin/grok")  # systemd template name (tests on our server use another one)
 RUN_AS = os.environ.get("GROK_USER", "root")  # students: root, like their Claude agents (full access to their server)
 COPY_EXCLUDES = ["secrets/", ".git/", "node_modules/", "dashi-plugin-claude-code/", "*.env", "*.key", "*.pem",
                  "state/telegram/", "venv/", ".venv/", "__pycache__/", "backups/"]
@@ -114,7 +115,8 @@ def setup():
             sys.exit("ОШИБКА: Cursor CLI не поставился:\n" + r.stdout[-800:] + r.stderr[-800:])
     os.makedirs(BRIDGE, exist_ok=True)
     os.makedirs(TEAM, exist_ok=True)
-    for f in ("grok_bridge.py", "remind.py", "tasks.py", "test_grok_bridge.py", "google_mail.py", "room_forwarder.py"):
+    for f in ("grok_bridge.py", "remind.py", "tasks.py", "test_grok_bridge.py", "google_mail.py", "room_forwarder.py",
+              "grok_room.py"):
         shutil.copy2(os.path.join(KIT, "bridge", f), os.path.join(BRIDGE, f))
     for f in ("grok-sync.py", "claude-to-gpt.py", "claude-to-grok.py"):
         shutil.copy2(os.path.join(KIT, f), os.path.join(BRIDGE, f))
@@ -126,6 +128,16 @@ def setup():
     with open(os.path.join(UNIT_DIR, f"{SVC}@.service"), "w") as f:
         f.write(UNIT.format(bridge=BRIDGE, home=HOME, user=RUN_AS))
     sh("systemctl daemon-reload")
+    # `grok <имя>` — комната агента: что он делает + написать ему прямо на сервере (Вика 30.11)
+    try:
+        with open(ROOM_CMD, "w") as f:
+            f.write(f"#!/bin/sh\nexec /usr/bin/python3 {BRIDGE}/grok_room.py \"$@\"\n")
+        os.chmod(ROOM_CMD, 0o755)
+    except OSError as e:
+        print(f"команда grok не поставилась ({e}) — запускай: python3 {BRIDGE}/grok_room.py ИМЯ")
+    # re-running setup = update: running agents pick up the new bridge code right away
+    for unit in re.findall(rf"^({re.escape(SVC)}@\S+)\.service", sh(f"systemctl list-units --plain --no-legend '{SVC}@*'").stdout, re.M):
+        sh(["systemctl", "restart", unit])
     cfg = load_cfg()
     # the team's shared memory (course: ~/ai-shared-brain or *brain*) — copied hourly, Grok's own notes kept
     for d in sorted(glob.glob(os.path.join(HOME, "*brain*"))):
@@ -436,7 +448,7 @@ def check(name):
                        ("remind.py add", "напоминания"), ("## Оглавление моей памяти", "оглавление памяти")):
         if what == "оглавление памяти" and not glob.glob(os.path.join(copy, "agent-memory", "*.md")):
             line(True, "в правилах: оглавление памяти (памяти у агента нет — оглавление не нужно)")
-            continue  # 27.11: an agent with no notes legitimately has no index
+            continue  # 27.11 Kira (Gorlanova): an agent with no notes legitimately has no index
         line(must in rules, f"в правилах: {what}")
     r = sh(f"cd {copy} && timeout 300 {AGENT_BIN} -p --trust --force --model grok-4.7-high --output-format text "
            "'Служебная проверка: ответь одним словом — готов'")

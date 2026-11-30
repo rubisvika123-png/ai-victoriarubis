@@ -26,6 +26,7 @@ import tasks  # noqa: E402  handoffs + schedules (Vika 24.11)
 
 AGENT_BIN = os.path.expanduser("~/.local/bin/agent")
 TG_LIMIT = 4000
+LIVE_MAX = 300 * 1024  # live.log is rotated past this size
 TIMEOUT = int(os.environ.get("TURN_TIMEOUT", "1800"))  # montage agents can set 3600 in their env (26.11)
 ALBUM_WAIT = 3  # seconds to wait for the rest of an album
 RULES_IDLE = 30 * 60  # quiet minutes before a fresh session picks up new rules
@@ -266,12 +267,21 @@ class Acp:
                 pass
         self.session = self.call("session/new", {"cwd": self.cwd, "mcpServers": []}, 120)["sessionId"]
 
-    def prompt(self, text, timeout):
-        """Owner gets only the text after the last tool call — earlier text is narration."""
+    def prompt(self, text, timeout, on_event=None):
+        """Owner gets only the text after the last tool call — earlier text is narration.
+        on_event(kind, text) feeds the live log of the agent's «room» (Vika 30.11)."""
         state = {"after": []}
 
         def upd(u):
             kind = u.get("sessionUpdate")
+            if on_event:
+                try:
+                    if kind == "tool_call":
+                        on_event("tool", u.get("title") or u.get("kind") or "действие")
+                    elif kind == "agent_message_chunk":
+                        on_event("text", (u.get("content") or {}).get("text", ""))
+                except Exception:
+                    pass
             if kind == "agent_message_chunk":
                 state["after"].append((u.get("content") or {}).get("text", ""))
             elif kind in ("tool_call", "tool_call_update") and state["after"]:
@@ -362,6 +372,29 @@ class Bridge:
         self.albums, self.album_timers = {}, {}
         self.lock = threading.Lock()
         self.wake = threading.Event()
+
+    # --- live log: what the agent is doing right now (`grok <имя>` shows it, Vika 30.11) ---
+    def live(self, text):
+        path = os.path.join(self.state_dir, "live.log")
+        try:
+            if os.path.getsize(path) > LIVE_MAX:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                for i, line in enumerate(str(text).strip().splitlines() or [""]):
+                    f.write((time.strftime("%H:%M:%S") + " " if i == 0 else "         ") + line + "\n")
+        except OSError:
+            pass
+
+    def on_event(self, kind, text):
+        if kind == "tool":
+            self._writing = False
+            self.live("🔧 " + short(text, 160))
+        elif kind == "text" and text.strip() and not getattr(self, "_writing", False):
+            self._writing = True
+            self.live("✍️ пишет ответ…")
 
     # --- state -------------------------------------------------------------
     def _read(self, path):
@@ -464,7 +497,7 @@ class Bridge:
             if not sid or sid != self.acp.session:
                 self.acp.open(sid or None)
                 self._write(self.session_file, self.acp.session)
-            return self.acp.prompt(prompt, TIMEOUT), False
+            return self.acp.prompt(prompt, TIMEOUT, self.on_event), False
         except subprocess.TimeoutExpired:
             raise
         except Exception as e:
@@ -592,6 +625,7 @@ class Bridge:
                     continue
                 prompt = self.queue.pop(0)
             if prompt is None:
+                self._writing = True  # warm-up text is not a turn: keep it out of the room log
                 self.warmup()
                 continue
             item = prompt if isinstance(prompt, dict) else {"kind": "vika", "text": prompt}
@@ -603,6 +637,8 @@ class Bridge:
             threading.Thread(target=self.typing_loop, args=(stop, item.get("chat")), daemon=True).start()
             status_id = None if group else self.status_bubble()  # no «Печатает…» bubbles in the course chat
             started = time.time()
+            self._writing = False
+            self.live(f"📩 {LIVE_KIND.get(item['kind'], 'Задача')}: {short(item_text(item), 200)}")
             try:
                 answer, is_error = self.ask(prompt)
                 if is_error:
@@ -615,6 +651,9 @@ class Bridge:
                 stop.set()
             if item["kind"] == "remind" and answer.startswith(("Агент думал", "Сбой моста")):
                 answer = self.plain_reminder(item)  # a reminder must arrive even if the agent failed
+            took = int(time.time() - started)
+            full = item["kind"] == "room"  # the owner is reading the room: show the whole answer there
+            self.live(f"✅ Ответил за {took // 60} мин {took % 60} с:\n" + (answer[:3000] if full else short(answer, 300)))
             # per-turn timing for the Claude-vs-Grok speed comparison (Vika 24.11)
             with open(os.path.join(self.state_dir, "turns.tsv"), "a") as f:
                 f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\t{time.time() - started:.0f}\t"
@@ -669,6 +708,11 @@ class Bridge:
             return (f"СООБЩЕНИЕ В ЧАТЕ КУРСА (группа, не личка {OWNER_GEN}):\n{item['text']}\n\n"
                     "Ответ уйдёт в группу ответом на это сообщение — начни его с @ника автора из строки «ник автора для отметки» "
                     "(нет ника — по имени без @). Если по правилам чата отвечать не нужно — ответь ровно одним словом: МОЛЧУ")
+        if item["kind"] == "room":
+            return (f"СООБЩЕНИЕ ИЗ КОМНАТЫ НА СЕРВЕРЕ ({OWNER_NOM} зашёл(а) на сервер командой grok и пишет тебе прямо там): "
+                    f"{item['text']}\n\nТвой ответ увидят и в окне сервера, и в Telegram. Если спрашивают, почему ты молчал(а) — "
+                    f"сам(а) посмотри журнал своего моста (journalctl -u grok-bridge@{self.agent} -n 80) и свои последние действия, "
+                    "назови причину и почини.")
         if item["kind"] == "schedule":
             return f"ЗАДАЧА ПО РАСПИСАНИЮ #{item.get('id')} (её поставил(а) {OWNER_NOM}): {item['text']}"
         return item["text"]
@@ -804,6 +848,7 @@ class Bridge:
             return []
 
     def run(self):
+        self.live("▶️ Агент запущен и ждёт сообщений")
         threading.Thread(target=self.reminder_loop, daemon=True).start()
         with self.lock:
             self.queue.append(None)  # warmup marker, handled by the worker before real messages
@@ -842,6 +887,22 @@ class Bridge:
                         print("handle failed:", e, file=sys.stderr, flush=True)
                         if str(u["message"].get("chat", {}).get("id")) == self.chat:
                             self.enqueue(f"[сообщение {OWNER_GEN} не удалось обработать ({e}). Скажи {OWNER_DAT}, что оно не дошло, и попроси прислать ещё раз]")
+
+
+LIVE_KIND = {"vika": "Сообщение из Telegram", "room": "Сообщение из комнаты", "group": "Сообщение в чате курса",
+             "schedule": "Задача по расписанию", "remind": "Напоминание", "handoff": "Задача от другого агента",
+             "report": "Отчёт другого агента"}
+
+
+def item_text(item):
+    if item.get("kind") == "remind":
+        return "; ".join(item.get("texts", []))
+    return item.get("text", "")
+
+
+def short(text, n):
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[:n - 1] + "…"
 
 
 SILENCE = ("МОЛЧУ", "NO_REPLY", "NOREPLY")
