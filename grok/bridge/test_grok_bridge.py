@@ -490,3 +490,59 @@ class FitVideoTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GatherTest(unittest.TestCase):
+    """01.12 (Tatyana): photo, then a voice with the task a few seconds later — must be ONE turn, not two."""
+    def mk(self, tmp):
+        b = gb.Bridge({"TELEGRAM_BOT_TOKEN": "x", "ALLOWED_CHAT": "42, 77", "AGENT_DIR": tmp,
+                       "STATE_DIR": os.path.join(tmp, "state")})
+        b.send = lambda *a, **k: None
+        return b
+
+    def test_photo_waits_for_the_voice_and_merges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self.mk(tmp)
+            old = gb.MEDIA_WAIT
+            gb.MEDIA_WAIT = 5
+            try:
+                threading.Timer(1.5, lambda: b.enqueue("[голосовое, расшифровка] убери фон")).start()
+                out = b.gather("[фото: /x.jpg — открой и посмотри]")
+            finally:
+                gb.MEDIA_WAIT = old
+            self.assertIn("[фото: /x.jpg", out)
+            self.assertIn("убери фон", out)
+            self.assertIn("одна задача", out)
+            self.assertEqual(b.queue, [])
+
+    def test_photo_alone_goes_after_the_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self.mk(tmp)
+            old = gb.MEDIA_WAIT
+            gb.MEDIA_WAIT = 1
+            try:
+                t0 = time.time()
+                out = b.gather("[фото: /x.jpg — открой и посмотри]")
+            finally:
+                gb.MEDIA_WAIT = old
+            self.assertEqual(out, "[фото: /x.jpg — открой и посмотри]")
+            self.assertLess(time.time() - t0, 3)
+
+    def test_text_is_not_delayed_and_other_chats_and_kinds_stay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self.mk(tmp)
+            b.queue = [{"kind": "vika", "text": "от партнёра", "chat": "77"}, "ещё"]
+            t0 = time.time()
+            self.assertEqual(b.gather("задача текстом"), "задача текстом")
+            self.assertLess(time.time() - t0, 1)
+            self.assertEqual(len(b.queue), 2)
+            b.queue = ["вторая"]
+            self.assertIn("вторая", b.gather("первая"))
+            b.queue = []
+            item = {"kind": "remind", "texts": ["x"]}
+            self.assertIs(b.gather(item), item)
+
+    def test_media_only(self):
+        self.assertTrue(gb.media_only("[альбом: 2 файлов, по порядку]\n[фото: a]\n[фото: b]"))
+        self.assertFalse(gb.media_only("[фото: a]\nсделай ярче"))
+        self.assertFalse(gb.media_only("[голосовое, расшифровка] привет"))
