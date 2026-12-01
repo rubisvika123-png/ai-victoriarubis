@@ -29,6 +29,13 @@ TG_LIMIT = 4000
 LIVE_MAX = 300 * 1024  # live.log is rotated past this size
 TIMEOUT = int(os.environ.get("TURN_TIMEOUT", "1800"))  # montage agents can set 3600 in their env (26.11)
 ALBUM_WAIT = 3  # seconds to wait for the rest of an album
+MEDIA_WAIT = 60  # a photo/video/file without words waits this long for the owner's voice/text task (Tatyana 01.12)
+
+
+def media_only(text):
+    """True when the owner sent only files (photo/video/document/album) and no words yet."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    return bool(lines) and all(l.startswith(("[фото", "[видео", "[файл", "[гифка", "[альбом")) for l in lines)
 RULES_IDLE = 30 * 60  # quiet minutes before a fresh session picks up new rules
 KILL_GRACE = 30  # seconds past the deadline before a silent agent process is killed
 
@@ -633,6 +640,8 @@ class Bridge:
                     self.wake.clear()
                     continue
                 prompt = self.queue.pop(0)
+            if prompt is not None:
+                prompt = self.gather(prompt)
             if prompt is None:
                 self._writing = True  # warm-up text is not a turn: keep it out of the room log
                 self.warmup()
@@ -789,6 +798,36 @@ class Bridge:
             t.start()
             return
         self.enqueue(self.owner_item(prompt, cid))
+
+    def gather(self, first):
+        """Owner messages sent one after another become ONE turn (Tatyana 01.12: a photo, then a voice with the task
+        2-30 s later — the agent answered the bare photo first). A message with only media and no words waits up to
+        MEDIA_WAIT for the task; queued owner messages of the same chat are merged in order."""
+        def owner_chat(it):
+            if isinstance(it, str):
+                return self.chat
+            if isinstance(it, dict) and it.get("kind") == "vika":
+                return it.get("chat") or self.chat
+            return None
+        def text(it):
+            return it if isinstance(it, str) else it.get("text", "")
+        cid = owner_chat(first)
+        if cid is None:
+            return first
+        parts = [text(first)]
+        deadline = time.time() + (MEDIA_WAIT if media_only(parts[0]) else 0)
+        while True:
+            with self.lock:
+                while self.queue and self.queue[0] is not None and owner_chat(self.queue[0]) == cid:
+                    parts.append(text(self.queue.pop(0)))
+                self._save_pending()
+            if not media_only("\n".join(parts)) or time.time() >= deadline:
+                break
+            time.sleep(1)
+        if len(parts) == 1:
+            return first
+        merged = "[несколько сообщений подряд — это одна задача, отвечай на всё вместе]\n" + "\n\n".join(parts)
+        return merged if cid == self.chat else {"kind": "vika", "text": merged, "chat": cid}
 
     def owner_item(self, prompt, cid):
         """The main owner's message stays a plain string (as before); another owner's carries its chat."""
