@@ -274,6 +274,27 @@ class RoomTest(unittest.TestCase):
             self.assertIsNone(grok_room.busy_since([]))
 
 
+class TwoOwnersTest(unittest.TestCase):
+    """30.11: a student shares her team with a partner — ALLOWED_CHAT «id1,id2», each answered in own chat."""
+    def test_second_owner_is_heard_and_answered_in_own_chat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = gb.Bridge({"TELEGRAM_BOT_TOKEN": "x", "ALLOWED_CHAT": "42, 77", "AGENT_DIR": tmp,
+                           "STATE_DIR": os.path.join(tmp, "state")})
+            b.sent = []
+            b.send = lambda text, chat=None, reply_to=None: b.sent.append((text, chat))
+            self.assertEqual(b.chat, "42")
+            b.handle({"chat": {"id": 42}, "text": "от владельца"})
+            b.handle({"chat": {"id": 77}, "text": "от партнёра"})
+            b.handle({"chat": {"id": 99}, "text": "чужой"})
+            self.assertEqual(b.queue[0], "от владельца")
+            self.assertEqual(b.queue[1], {"kind": "vika", "text": "от партнёра", "chat": "77"})
+            self.assertEqual(len(b.queue), 2)
+            self.assertEqual(b.sent, [("Принял, отвечу после текущего ответа.", "77")])
+            self.assertIn("второй человек", b.render(b.queue[1]))
+            b.handle({"chat": {"id": 77}, "text": "/new"})
+            self.assertEqual(b.sent[-1][1], "77")
+
+
 class VideoAlbumTest(unittest.TestCase):
     def test_video_and_album_become_one_prompt(self):
         import grok_bridge as gb

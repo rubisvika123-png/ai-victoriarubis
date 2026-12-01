@@ -355,7 +355,10 @@ OWNER_NOM, OWNER_GEN, OWNER_DAT = (os.environ.get("OWNER_FORMS", "Виктори
 class Bridge:
     def __init__(self, env):
         self.token = env["TELEGRAM_BOT_TOKEN"]
-        self.chat = str(env["ALLOWED_CHAT"])
+        # ALLOWED_CHAT may list several owners «id1,id2» (30.11: a student shares her team with a partner).
+        # The first is the main owner: reminders, schedules and reports go there; each person gets answers in own chat.
+        owners = [x.strip() for x in str(env["ALLOWED_CHAT"]).split(",") if x.strip()]
+        self.chat, self._owners = owners[0], set(owners)
         # Curator mode (26.11): also answer in these course groups — students freely, the owner only on @mention
         self.groups = {g.strip() for g in env.get("GROUP_CHATS", "").split(",") if g.strip()}
         self.bot_username = env.get("BOT_USERNAME", "")
@@ -372,6 +375,10 @@ class Bridge:
         self.albums, self.album_timers = {}, {}
         self.lock = threading.Lock()
         self.wake = threading.Event()
+
+    @property
+    def owners(self):  # tests build bridges without __init__ and set only .chat
+        return getattr(self, "_owners", None) or {self.chat}
 
     # --- live log: what the agent is doing right now (`grok <имя>` shows it, Vika 30.11) ---
     def live(self, text):
@@ -550,9 +557,11 @@ class Bridge:
         return answer, is_error
 
     # --- «Печатает…» bubble: a real message, so it shows in the chat list (Vika 24.11), deleted on answer ---
-    def status_bubble(self):
+    def status_bubble(self, chat=None):
+        chat = chat or self.chat
+        self._bubble_chat = chat
         try:
-            r = tg(self.token, "sendMessage", chat_id=self.chat, text="<i>Печатает…</i>", parse_mode="HTML",
+            r = tg(self.token, "sendMessage", chat_id=chat, text="<i>Печатает…</i>", parse_mode="HTML",
                    disable_notification="true")
             mid = r["result"]["message_id"]
         except Exception:
@@ -562,7 +571,7 @@ class Bridge:
             time.sleep(300)
             if getattr(self, "_bubble", None) == mid:
                 try:
-                    tg(self.token, "editMessageText", chat_id=self.chat, message_id=mid,
+                    tg(self.token, "editMessageText", chat_id=chat, message_id=mid,
                        text="<i>Ещё работаю…</i>", parse_mode="HTML")
                 except Exception:
                     pass
@@ -574,7 +583,7 @@ class Bridge:
         self._bubble = None
         if mid:
             try:
-                tg(self.token, "deleteMessage", chat_id=self.chat, message_id=mid)
+                tg(self.token, "deleteMessage", chat_id=getattr(self, "_bubble_chat", None) or self.chat, message_id=mid)
             except Exception:
                 pass
 
@@ -635,7 +644,7 @@ class Bridge:
             stop = threading.Event()
             group = item["kind"] == "group"
             threading.Thread(target=self.typing_loop, args=(stop, item.get("chat")), daemon=True).start()
-            status_id = None if group else self.status_bubble()  # no «Печатает…» bubbles in the course chat
+            status_id = None if group else self.status_bubble(item.get("chat"))  # no «Печатает…» bubbles in the course chat
             started = time.time()
             self._writing = False
             self.live(f"📩 {LIVE_KIND.get(item['kind'], 'Задача')}: {short(item_text(item), 200)}")
@@ -713,6 +722,9 @@ class Bridge:
                     f"{item['text']}\n\nТвой ответ увидят и в окне сервера, и в Telegram. Если спрашивают, почему ты молчал(а) — "
                     f"сам(а) посмотри журнал своего моста (journalctl -u grok-bridge@{self.agent} -n 80) и свои последние действия, "
                     "назови причину и почини.")
+        if item["kind"] == "vika" and item.get("chat") and item["chat"] != self.chat:
+            return (f"[Пишет второй человек с полным доступом к тебе (Telegram {item['chat']}), не основной владелец. "
+                    f"Отвечай ему так же, как владельцу.]\n{item['text']}")
         if item["kind"] == "schedule":
             return f"ЗАДАЧА ПО РАСПИСАНИЮ #{item.get('id')} (её поставил(а) {OWNER_NOM}): {item['text']}"
         return item["text"]
@@ -752,12 +764,13 @@ class Bridge:
     def handle(self, msg):
         if str(msg.get("chat", {}).get("id")) in getattr(self, "groups", ()):
             return self.handle_group(msg)
-        if str(msg.get("chat", {}).get("id")) != self.chat:
+        cid = str(msg.get("chat", {}).get("id"))
+        if cid not in self.owners:
             self.note_group(msg)
-            return  # allowlist: only the owner
+            return  # allowlist: only the owner(s)
         if (msg.get("text") or "").strip() == "/new":
             self._write(self.session_file, "")
-            self.send("Начали новый разговор. Прошлую переписку агент больше не тащит, память и правила на месте.")
+            self.send("Начали новый разговор. Прошлую переписку агент больше не тащит, память и правила на месте.", cid)
             return
         prompt = self.to_prompt(msg)
         if not prompt:
@@ -766,6 +779,8 @@ class Bridge:
         if group:  # an album = several updates; give the agent ONE message with all parts in order
             with self.lock:
                 self.albums.setdefault(group, []).append(prompt)
+                self.album_chat = getattr(self, "album_chat", {})
+                self.album_chat[group] = cid
                 old = self.album_timers.pop(group, None)
             if old:
                 old.cancel()
@@ -773,14 +788,19 @@ class Bridge:
             self.album_timers[group] = t
             t.start()
             return
-        self.enqueue(prompt)
+        self.enqueue(self.owner_item(prompt, cid))
+
+    def owner_item(self, prompt, cid):
+        """The main owner's message stays a plain string (as before); another owner's carries its chat."""
+        return prompt if cid == self.chat else {"kind": "vika", "text": prompt, "chat": cid}
 
     def _flush_album(self, group):
         with self.lock:
             parts = self.albums.pop(group, [])
             self.album_timers.pop(group, None)
+            cid = getattr(self, "album_chat", {}).pop(group, self.chat)
         if parts:
-            self.enqueue(f"[альбом: {len(parts)} файлов, по порядку]\n" + "\n".join(parts))
+            self.enqueue(self.owner_item(f"[альбом: {len(parts)} файлов, по порядку]\n" + "\n".join(parts), cid))
 
     def enqueue(self, prompt):
         with self.lock:
@@ -788,8 +808,8 @@ class Bridge:
             self._save_pending()
             busy = len(self.queue) > 1
         self.wake.set()
-        if busy and not isinstance(prompt, dict):  # the «wait» note is for Vika's own messages only
-            self.send("Принял, отвечу после текущего ответа.")
+        if busy and (not isinstance(prompt, dict) or prompt.get("kind") == "vika"):  # owners' own messages only
+            self.send("Принял, отвечу после текущего ответа.", prompt.get("chat") if isinstance(prompt, dict) else None)
 
     def warmup(self):
         """Load the agent and its rules once at start, so the first real message is not slow."""
@@ -885,7 +905,7 @@ class Bridge:
                         self.handle(u["message"])
                     except Exception as e:
                         print("handle failed:", e, file=sys.stderr, flush=True)
-                        if str(u["message"].get("chat", {}).get("id")) == self.chat:
+                        if str(u["message"].get("chat", {}).get("id")) in self.owners:
                             self.enqueue(f"[сообщение {OWNER_GEN} не удалось обработать ({e}). Скажи {OWNER_DAT}, что оно не дошло, и попроси прислать ещё раз]")
 
 

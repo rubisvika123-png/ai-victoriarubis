@@ -237,7 +237,8 @@ def show(p):
         problems.append("не нашёл, кому агент отвечает")
     if len(p["allowed"]) > 1:
         print(f"  ВНИМАНИЕ: агент отвечал нескольким чатам ({', '.join(p['allowed'])}); мост на Grok отвечает одному — "
-              f"беру первый ({p['allowed'][0]}). Если владелец другой — поправить ALLOWED_CHAT в {BRIDGE}/{p['name']}.env")
+              f"беру первый ({p['allowed'][0]}). Если владелец другой — поправить ALLOWED_CHAT в {BRIDGE}/{p['name']}.env; "
+              f"если нужны оба (30.11) — ALLOWED_CHAT={','.join(p['allowed'])} (первый — основной: напоминания и отчёты ему)")
     return problems
 
 
@@ -296,8 +297,13 @@ def apply(p):
     env = os.path.join(BRIDGE, f"{name}.env")
     if not p["groq"] and os.path.isfile(env):  # keep a voice key the agent/owner added later (25.11 test)
         p["groq"] = c2g().read_env(env).get("GROQ_API_KEY", "")
+    allowed = p["allowed"][0]
+    if os.path.isfile(env):  # 30.11: a second owner added by hand («id1,id2») survives every rebuild (tz, re-apply)
+        old = c2g().read_env(env).get("ALLOWED_CHAT", "")
+        if old.split(",")[0].strip() == allowed:
+            allowed = old
     with open(env, "w") as f:
-        f.write(f"TELEGRAM_BOT_TOKEN={p['token']}\nALLOWED_CHAT={p['allowed'][0]}\nAGENT_DIR={copy}\nBACKEND=cursor\n"
+        f.write(f"TELEGRAM_BOT_TOKEN={p['token']}\nALLOWED_CHAT={allowed}\nAGENT_DIR={copy}\nBACKEND=cursor\n"
                 f"MODEL=grok-4.7-high\nGROQ_API_KEY={p['groq']}\nSTATE_DIR={state}\nOWNER_FORMS=\"владелец|владельца|владельцу\"\n")
     os.chmod(env, 0o600)
     # Claude wake-ups stay in the crontab: after `switch` the agent's tmux room becomes a forwarder into the
