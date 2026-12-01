@@ -100,7 +100,28 @@ def save_cfg(cfg):
 
 
 # --- setup ----------------------------------------------------------------------
+def ram_gb(meminfo="/proc/meminfo"):
+    for row in open(meminfo):
+        if row.startswith("MemTotal:"):
+            return int(row.split()[1]) / 1024 / 1024
+    return 0.0
+
+
+def too_small_msg(meminfo="/proc/meminfo"):
+    # 01.12.2026: a student ran the kit on her 1 GB VPN server and Grok died with "Killed"
+    # only at the very last check. A 4 GB server reports ~3.8 GB, so 3 GB is the floor.
+    gb = ram_gb(meminfo)
+    if gb >= 3.0:
+        return None
+    return (f"ОШИБКА: у этого сервера {gb:.1f} ГБ памяти, агенту нужно 4 ГБ — на нём Grok будет падать («Killed»).\n"
+            "Скорее всего, это маленький сервер под VPN. Возьмите отдельный сервер для агентов по уроку "
+            "(VDSINA, средняя карточка: 2 core CPU, 4 Gb RAM) и запустите установку на нём.")
+
+
 def setup():
+    msg = too_small_msg()
+    if msg:
+        sys.exit(msg)
     for tool in ("rsync", "curl", "python3"):
         if not shutil.which(tool):
             sys.exit(f"ОШИБКА: нет программы {tool}: apt install -y {tool}")
