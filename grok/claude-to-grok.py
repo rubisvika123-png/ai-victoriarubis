@@ -100,6 +100,31 @@ def save_cfg(cfg):
 
 
 # --- setup ----------------------------------------------------------------------
+def clean_new_args(args):
+    """Tidy `new` arguments pasted from a notes app and say exactly which part is wrong.
+    01.12.2026: a student's command looked right but carried a non-breaking space / long dash
+    from her notes, and the bare usage line came back three times."""
+    import unicodedata
+    text = unicodedata.normalize("NFKC", " ".join(args))
+    text = re.sub(r"[​-‍⁠﻿]", "", text)
+    text = re.sub(r"[‐-―−]", "-", text)
+    parts = [re.sub(r"(?i)^id:?", "", p) for p in text.split()]
+    parts = [p for p in parts if p]
+    if len(parts) < 3:
+        if len(parts) == 2 and re.fullmatch(r"\d{6,12}:\S+", parts[1]):
+            return parts, "ОШИБКА: не вижу ваш ID. Между токеном и ID должен быть пробел."
+        return parts, "ОШИБКА: не хватает частей. Нужно через пробел: имя агента, токен бота, ваш ID."
+    if len(parts) > 4:
+        return parts, "ОШИБКА: лишние слова в команде. Нужно только: имя агента, токен бота, ваш ID."
+    if not re.fullmatch(r"[a-z0-9]+", parts[0]):
+        return parts, "ОШИБКА: имя агента — латиницей маленькими буквами, например techspec."
+    if not re.fullmatch(r"\d{6,12}:[A-Za-z0-9_-]{30,}", parts[1]):
+        return parts, "ОШИБКА: токен бота не похож на токен от BotFather — скопируйте его заново из сообщения BotFather."
+    if not parts[2].isdigit():
+        return parts, "ОШИБКА: ID — только цифры (из @userinfobot)."
+    return parts, None
+
+
 def ram_gb(meminfo="/proc/meminfo"):
     for row in open(meminfo):
         if row.startswith("MemTotal:"):
@@ -751,9 +776,9 @@ def main(argv=None):
         import getpass
         return connect_github(getpass.getpass("Вставьте токен GitHub (на экране он не появится) и нажмите Enter: ").strip())
     if a.cmd == "new":
-        if len(a.args) not in (3, 4) or not re.fullmatch(r"[a-z0-9]+", a.args[0]) or not a.args[2].isdigit() \
-                or not re.fullmatch(r"\d{6,12}:[A-Za-z0-9_-]{30,}", a.args[1]):
-            sys.exit("нужно: new NAME BOT_TOKEN OWNER_ID [ИМЯ_АГЕНТА] (имя латиницей, токен от BotFather, ID — цифры)")
+        a.args, err = clean_new_args(a.args)
+        if err:
+            sys.exit(err + "\nнужно: new NAME BOT_TOKEN OWNER_ID [ИМЯ_АГЕНТА] (имя латиницей, токен от BotFather, ID — цифры)")
         if not logged_in():
             sys.exit(f"ОШИБКА: Cursor не вошёл — сначала python3 {CMD} setup и NO_OPEN_BROWSER=1 {AGENT_BIN} login")
         name = a.args[0]
