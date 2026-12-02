@@ -147,6 +147,20 @@ def fit_video(path, limit=TG_FILE_MAX - 3 * 1024 * 1024):
     return out if r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) <= TG_FILE_MAX else None
 
 
+
+def upload_failed(stdout):
+    """Telegram's answer to sendVideo/sendDocument; None when the file arrived, else a short reason.
+    02.12 Татьяна: «первый вижу, остальные три не пришли» — curl's answer was never read, so a failed
+    or slow upload was silent and the agent guessed why."""
+    try:
+        r = json.loads(stdout or "")
+    except ValueError:
+        return "нет ответа от Телеграма"
+    if r.get("ok"):
+        return None
+    return str(r.get("description") or "ошибка Телеграма")[:120]
+
+
 def files_in(text, base):
     """Existing deliverable files the answer mentions (absolute or relative to the agent dir)."""
     import re
@@ -619,6 +633,9 @@ class Bridge:
             time.sleep(1)  # flood control: one message per second
         for path in files:
             if os.path.getsize(path) > TG_FILE_MAX:
+                tg(self.token, "sendMessage", chat_id=chat,
+                   text=f"Ролик «{os.path.basename(path)}» — {os.path.getsize(path) // 1048576} МБ, больше лимита Телеграма (50 МБ). "
+                        "Ужимаю копию, пришлю через пару минут.")
                 small = fit_video(path)
                 if not small:
                     tg(self.token, "sendMessage", chat_id=chat,
@@ -628,8 +645,12 @@ class Bridge:
                 path = small
             # the agent can only print a path; the bridge delivers the file (montage reels, images)
             method, field = ("sendVideo", "video") if path.lower().endswith((".mp4", ".mov")) else ("sendDocument", "document")
-            subprocess.run(["curl", "-s", "-m", "300", f"https://api.telegram.org/bot{self.token}/{method}",
-                            "-F", f"chat_id={chat}", "-F", f"{field}=@{path}"], capture_output=True)
+            sent = subprocess.run(["curl", "-s", "-m", "300", f"https://api.telegram.org/bot{self.token}/{method}",
+                                   "-F", f"chat_id={chat}", "-F", f"{field}=@{path}"], capture_output=True, text=True)
+            why = upload_failed(sent.stdout)
+            if why:
+                tg(self.token, "sendMessage", chat_id=chat,
+                   text=f"Файл «{os.path.basename(path)}» не дошёл ({why}). Напишите агенту «пришли ещё раз».")
             time.sleep(1)
 
     def worker(self):

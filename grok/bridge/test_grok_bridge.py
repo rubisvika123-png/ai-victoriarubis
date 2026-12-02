@@ -546,3 +546,16 @@ class GatherTest(unittest.TestCase):
         self.assertTrue(gb.media_only("[альбом: 2 файлов, по порядку]\n[фото: a]\n[фото: b]"))
         self.assertFalse(gb.media_only("[фото: a]\nсделай ярче"))
         self.assertFalse(gb.media_only("[голосовое, расшифровка] привет"))
+
+
+class UploadFailedTest(unittest.TestCase):
+    """02.12 Татьяна: 3 of 4 reels «не пришли» silently — the bridge now reads Telegram's answer."""
+
+    def test_ok(self):
+        self.assertIsNone(gb.upload_failed('{"ok":true,"result":{}}'))
+
+    def test_error_reason(self):
+        self.assertEqual(gb.upload_failed('{"ok":false,"description":"Request Entity Too Large"}'), "Request Entity Too Large")
+
+    def test_no_answer(self):
+        self.assertEqual(gb.upload_failed(""), "нет ответа от Телеграма")
