@@ -161,6 +161,48 @@ def upload_failed(stdout):
     return str(r.get("description") or "ошибка Телеграма")[:120]
 
 
+
+CHECK_EXT = (".jpg", ".jpeg", ".png", ".mp4", ".mov")
+CHECK_SKIP = ("report", "group")  # reports go to another agent, the course chat has its own curator rules
+CHECK_PROMPT = (
+    "ПРОВЕРКА ПЕРЕД ОТПРАВКОЙ (пишет мост, не владелец). Ты собираешься отправить владельцу картинки или ролики. "
+    "Владелец их ещё НЕ видел.\n\nЗадача владельца: «{task}»\n\nОткрой и посмотри глазами каждый файл "
+    "(для роликов мост сделал кадры из начала, середины и конца):\n{files}\n\n"
+    "Сверь с задачей и со своими чек-листами и правилами владельца в agent-memory. Ищи: лишние или служебные слова "
+    "на картинке (названия цветов, подсказки из задания), опечатки, обрезанный или наложенный текст, не тот файл, "
+    "ролик без монтажа или субтитров, если нужен готовый, не та тема или дата.\n"
+    "Всё верно — ответь одним словом: ОК.\n"
+    "Нашёл ошибку — исправь файл и напиши владельцу ответ заново ЦЕЛИКОМ (с путями к исправленным файлам), "
+    "как будто прошлого ответа не было. Новую ошибку правилом запиши в свой чек-лист."
+)
+
+
+def is_ok_verdict(text):
+    """The self-check said «nothing to fix»: ОК / OK first, nothing that looks like a fix."""
+    return bool(re.match(r"\s*(ок|ok)\b", text or "", re.I))
+
+
+def video_frames(path, out_dir, n=3):
+    """Frames from the start, middle and end of a video — Grok sees pictures, not videos (02.12)."""
+    os.makedirs(out_dir, exist_ok=True)
+    try:
+        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                                   capture_output=True, text=True, timeout=60).stdout.strip())
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return []
+    base = os.path.splitext(os.path.basename(path))[0]
+    out = []
+    for i, frac in enumerate((0.15, 0.5, 0.85)[:n], 1):
+        f = os.path.join(out_dir, f"{base}-kadr{i}.jpg")
+        try:
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{dur * frac:.2f}", "-i", path, "-frames:v", "1",
+                            "-vf", "scale=720:-2", "-q:v", "4", f], capture_output=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if os.path.isfile(f) and os.path.getsize(f) > 0:
+            out.append(f)
+    return out
+
 def files_in(text, base):
     """Existing deliverable files the answer mentions (absolute or relative to the agent dir)."""
     import re
@@ -690,6 +732,8 @@ class Bridge:
                 stop.set()
             if item["kind"] == "remind" and answer.startswith(("Агент думал", "Сбой моста")):
                 answer = self.plain_reminder(item)  # a reminder must arrive even if the agent failed
+            elif not answer.startswith(("Агент думал", "Сбой моста")):
+                answer = self.self_check(item, answer)  # look at pictures/videos before they go out (02.12)
             took = int(time.time() - started)
             full = item["kind"] == "room"  # the owner is reading the room: show the whole answer there
             self.live(f"✅ Ответил за {took // 60} мин {took % 60} с:\n" + (answer[:3000] if full else short(answer, 300)))
@@ -714,6 +758,34 @@ class Bridge:
             self.deliver(answer, item.get("chat"), item.get("reply_to"))
             self.current = None  # only now: the answer is in Telegram (Grok review 24.11)
             self._save_pending()
+
+    def self_check(self, item, answer):
+        """One look before a picture or video goes out (Vika 02.12: «чтобы Grok проверял сам за собой»).
+        Tatyana got raw reels and «Olive / Terracotta» printed on a slide: the agent sent files it never looked at.
+        Any failure here keeps the original answer — the check must never eat a finished result."""
+        if item.get("kind") in CHECK_SKIP or os.environ.get("SELF_CHECK", "1") == "0":
+            return answer
+        media = [f for f in files_in(answer, self.dir) if f.lower().endswith(CHECK_EXT)]
+        if not media:
+            return answer
+        shots = []
+        for f in media:
+            if f.lower().endswith((".mp4", ".mov")):
+                shots += video_frames(f, os.path.join(self.state_dir, "check"))
+            else:
+                shots.append(f)
+        if not shots:
+            return answer
+        try:
+            getattr(self, "live", lambda *a, **k: None)("🔎 Проверяет результат перед отправкой")
+            verdict, is_error = self.ask(CHECK_PROMPT.format(task=str(item.get("text") or "")[:600],
+                                                             files="\n".join(shots[:12])))
+        except Exception as e:  # incl. TimeoutExpired
+            print("self-check failed:", e, file=sys.stderr, flush=True)
+            return answer
+        if is_error or not (verdict or "").strip() or is_ok_verdict(verdict):
+            return answer
+        return verdict
 
     def deliver(self, answer, chat=None, reply_to=None):
         """Send with retries; a failed send must not silently eat a finished answer."""

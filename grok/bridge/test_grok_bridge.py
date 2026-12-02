@@ -2,6 +2,7 @@
 """Tests for grok_bridge: splitting, result parsing, allowlist, /new, queue, resume flag."""
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -559,3 +560,80 @@ class UploadFailedTest(unittest.TestCase):
 
     def test_no_answer(self):
         self.assertEqual(gb.upload_failed(""), "нет ответа от Телеграма")
+
+
+class SelfCheckTest(unittest.TestCase):
+    """02.12 Vika: «как сделать, чтобы Grok проверял сам за собой» — before a picture or video goes out,
+    the bridge sends the agent back once to LOOK at it (video → frames) against the task and its checklists."""
+
+    def _bridge(self, tmp, verdict):
+        b = Fake(tmp)
+        b.asked = []
+
+        def ask(prompt):
+            b.asked.append(prompt)
+            return verdict, False
+        b.ask = ask
+        b.live = lambda *a, **k: None
+        return b
+
+    def test_ok_verdict(self):
+        for v in ("ОК", "ok", "OK.", "  Ок — всё верно"):
+            self.assertTrue(gb.is_ok_verdict(v), v)
+        for v in ("", "Нашла ошибку, исправила: ...", "Окно не открылось"):
+            self.assertFalse(gb.is_ok_verdict(v), v)
+
+    def test_text_answer_not_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self._bridge(tmp, "ОК")
+            self.assertEqual(b.self_check({"kind": "vika", "text": "привет"}, "Просто текст"), "Просто текст")
+            self.assertEqual(b.asked, [])
+
+    def test_picture_checked_and_kept_on_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pic = os.path.join(tmp, "slide.jpg")
+            open(pic, "wb").write(b"x")
+            b = self._bridge(tmp, "ОК")
+            ans = f"Вот слайд {pic}"
+            self.assertEqual(b.self_check({"kind": "vika", "text": "сделай карусель"}, ans), ans)
+            self.assertEqual(len(b.asked), 1)
+            self.assertIn(pic, b.asked[0])
+            self.assertIn("сделай карусель", b.asked[0])
+
+    def test_fixed_answer_replaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pic = os.path.join(tmp, "slide.jpg")
+            open(pic, "wb").write(b"x")
+            b = self._bridge(tmp, "Исправила слайд: " + pic)
+            out = b.self_check({"kind": "vika", "text": "карусель"}, f"Готово {pic}")
+            self.assertTrue(out.startswith("Исправила"))
+
+    def test_reports_and_group_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pic = os.path.join(tmp, "slide.jpg")
+            open(pic, "wb").write(b"x")
+            b = self._bridge(tmp, "ОК")
+            for kind in ("report", "group"):
+                b.self_check({"kind": kind, "text": "x"}, f"{pic}")
+            self.assertEqual(b.asked, [])
+
+    def test_check_failure_keeps_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pic = os.path.join(tmp, "slide.jpg")
+            open(pic, "wb").write(b"x")
+            b = Fake(tmp)
+            b.live = lambda *a, **k: None
+
+            def boom(prompt):
+                raise subprocess.TimeoutExpired("agent", 1)
+            b.ask = boom
+            self.assertEqual(b.self_check({"kind": "vika", "text": "x"}, f"Готово {pic}"), f"Готово {pic}")
+
+    def test_video_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vid = os.path.join(tmp, "v.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "3",
+                            "-pix_fmt", "yuv420p", vid], check=True)
+            frames = gb.video_frames(vid, os.path.join(tmp, "check"))
+            self.assertEqual(len(frames), 3)
+            self.assertTrue(all(os.path.getsize(f) > 0 for f in frames))
