@@ -75,6 +75,12 @@ for d in /root/.claude/skills /root/.hermes/skills; do
   [ -d "$(dirname "$d")" ] || continue
   mkdir -p "$d" && ln -sfn "$DST" "$d/reels-montage"
 done
+# Агенты на Grok (переносчик/урок «агенты на Grok»): навыки в /root/grok-team/<имя>/.claude/skills.
+# Нужна настоящая копия, не ссылка: список навыков в правилах строится без перехода по ссылкам (03.12).
+for d in /root/grok-team/*/.claude/skills; do
+  [ -d "$d" ] || continue
+  rm -f "$d/reels-montage" 2>/dev/null; mkdir -p "$d/reels-montage" && cp "$DST/SKILL.md" "$d/reels-montage/SKILL.md"
+done
 
 say "самопроверка"
 "$DST/venv/bin/python" "$DST/tools/build_ass.py" --selftest >/dev/null || die "build_ass не прошёл самопроверку"
