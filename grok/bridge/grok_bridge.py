@@ -83,7 +83,7 @@ SEND_EXT = (".mp4", ".mov", ".jpg", ".jpeg", ".png", ".pdf", ".docx", ".xlsx")
 TG_FILE_MAX = 50 * 1024 * 1024
 
 
-LIMIT_WORDS = re.compile(r"usage limit|rate limit|quota|limit (reached|exceeded)|out of (credits|requests)|upgrade your plan|лимит", re.I)
+LIMIT_WORDS = re.compile(r"usage limit|rate limit|quota|limit (reached|exceeded)|out of (credits|requests)|upgrade your plan|payment method|buy credits|лимит", re.I)
 
 
 def tables_to_text(text):
@@ -110,10 +110,25 @@ def tables_to_text(text):
 def friendly_error(raw):
     """Agent errors in plain words for the owner (Vika's hard rule: she must never guess why an agent is mute).
     A spent Grok/Cursor subscription limit is said as such; anything else keeps the raw tail for diagnosis."""
+    days = re.search(r"resets in (\d+) day", raw or "", re.I)
+    if re.search(r"weekly|payment method|buy credits", raw or "", re.I):
+        when = f"Cursor пишет, что он обновится через {days.group(1)} дн." if days else "Он обновляется раз в неделю."
+        return ("Кончился недельный лимит подписки Grok (Cursor) — он общий на всех агентов, поэтому сейчас молчат все. "
+                f"{when} Срочно платить никуда не нужно — можно дождаться обновления. Подробность для техспеца: " + (raw or "")[-300:])
     if LIMIT_WORDS.search(raw or ""):
         return ("Лимит подписки Grok сейчас исчерпан — агент не может ответить, пока он не обновится. "
                 "Сообщение я сохранил: напишите ещё раз чуть позже. Подробность для техспеца: " + (raw or "")[-300:])
     return "Ошибка агента: " + (raw or "")[-1500:]
+
+
+CURSOR_BLOCK = re.compile(r"add a payment method|weekly usage limit|usage limit reached|buy credits", re.I)
+
+
+def limit_answer(answer):
+    """Cursor sometimes returns its limit notice as a normal answer, not an error (03-04.12 Анастасия и Анна got
+    «Add a payment method to continue» and asked what to pay for). Only a short answer made of that notice is replaced."""
+    a = (answer or "").strip()
+    return friendly_error(a) if a and len(a) <= 300 and CURSOR_BLOCK.search(a) else None
 
 
 def hide_paths(text, files):
@@ -724,6 +739,8 @@ class Bridge:
                 answer, is_error = self.ask(prompt)
                 if is_error:
                     answer = self.plain_reminder(item) if item["kind"] == "remind" else friendly_error(answer)
+                elif limit_answer(answer):
+                    answer = self.plain_reminder(item) if item["kind"] == "remind" else limit_answer(answer)
             except subprocess.TimeoutExpired:
                 answer = f"Агент думал дольше {TIMEOUT // 60} минут и был остановлен. Напишите ещё раз короче или /new."
             except Exception as e:  # never let one bad turn kill the bridge
