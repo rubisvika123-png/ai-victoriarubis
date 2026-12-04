@@ -43,6 +43,7 @@ import urllib.request
 
 KIT = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("GROK_HOME", "/root")
+CLEANUP_SETUP = "https://raw.githubusercontent.com/rubisvika123-png/ai-victoriarubis/main/scripts/setup-nightly-cleanup.sh"
 BRIDGE = os.environ.get("GROK_BRIDGE_DIR", "/root/grok-bridge")
 TEAM = os.environ.get("GROK_TEAM_DIR", "/root/grok-team")
 CONFIG = os.environ.get("GROK_TEAM_CONFIG", "/etc/grok-team.json")
@@ -194,6 +195,10 @@ def setup():
     line = f"17 * * * * GROK_TEAM_CONFIG={CONFIG} /usr/bin/python3 {BRIDGE}/grok-sync.py >> {TEAM}/grok-sync.log 2>&1  # grok-team"
     if CONFIG not in cron:
         subprocess.run(["crontab", "-"], input=cron.rstrip("\n") + "\n" + line + "\n", text=True)
+    # nightly server cleanup for every student (Вика 04.12.2026: «у них этого нет… ученик должен сразу ставить»)
+    if sh("systemctl is-enabled nightly-cleanup.timer").returncode != 0:
+        r = sh(f"curl -fsSL {CLEANUP_SETUP} | bash")
+        print("ночная чистка сервера в 4:00…", "ок" if r.returncode == 0 else "НЕ ВЫШЛО — поставь позже: curl -fsSL " + CLEANUP_SETUP + " | bash")
     print(f"Готово: Cursor CLI {AGENT_BIN}, мост {BRIDGE}, папка команды {TEAM}, обновление раз в час.")
     print(f"Дальше: вход в Cursor — NO_OPEN_BROWSER=1 {AGENT_BIN} login")
 
@@ -250,7 +255,7 @@ def gather(agent_dir, name):
     return {
         "m": m, "agent_dir": agent_dir, "name": name, "copy": os.path.join(TEAM, name),
         "token": env.get("TELEGRAM_BOT_TOKEN", ""), "allowed": m.allowed_ids(agent_dir, env),
-        "groq": env.get("GROQ_API_KEY", ""), "memory": mem, "tz": tz,
+        "groq": env.get("GROQ_API_KEY", ""), "kie": env.get("KIE_API_KEY", ""), "memory": mem, "tz": tz,
         "skills": m.skill_dirs(agent_dir, HOME), "mcp": m.find_mcp(agent_dir, HOME),
         "schedules": m.find_schedules(agent_dir), "manual": m.find_manual_schedules(agent_dir),
         "rooms": sorted(m.agent_rooms(agent_dir)),
@@ -350,7 +355,7 @@ def apply(p):
             allowed = old
     with open(env, "w") as f:
         f.write(f"TELEGRAM_BOT_TOKEN={p['token']}\nALLOWED_CHAT={allowed}\nAGENT_DIR={copy}\nBACKEND=cursor\n"
-                f"MODEL=grok-4.7-high\nGROQ_API_KEY={p['groq']}\nSTATE_DIR={state}\nOWNER_FORMS=\"владелец|владельца|владельцу\"\n")
+                f"MODEL=grok-4.7-high\nGROQ_API_KEY={p['groq']}\nSTATE_DIR={state}\nOWNER_FORMS=\"владелец|владельца|владельцу\"\n" + (f"KIE_API_KEY={p['kie']}\n" if p.get("kie") else ""))  # 03.12 Анастасия: kie-навыки читают ключ из окружения
     os.chmod(env, 0o600)
     # Claude wake-ups stay in the crontab: after `switch` the agent's tmux room becomes a forwarder into the
     # bridge queue (25.11) — copying them into bridge schedules too would deliver every task TWICE.

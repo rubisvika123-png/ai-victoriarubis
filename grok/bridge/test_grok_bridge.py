@@ -431,6 +431,13 @@ class FriendlyErrorTest(unittest.TestCase):
         self.assertIn("Лимит подписки Grok", gb.friendly_error("Error: You have hit your usage limit. Upgrade your plan"))
         self.assertTrue(gb.friendly_error("boom").startswith("Ошибка агента: boom"))
 
+    def test_cursor_payment_line_as_answer_is_said_plainly(self):
+        # 03-04.12 Анастасия и Анна: Cursor returned this as a normal answer, the bridge forwarded it raw
+        self.assertIn("недельный лимит подписки Grok", gb.limit_answer("Add a payment method to continue"))
+        self.assertIn("через 5 дн.", gb.limit_answer("ActionRequiredError: Weekly usage limit reached. It resets in 5 days."))
+        self.assertIsNone(gb.limit_answer("Готово, ролик собрал. Лимит kie.ai: 120 кредитов."))
+        self.assertIsNone(gb.limit_answer("Add a payment method to continue. " + "x" * 400))
+
 
 
 class TablesTest(unittest.TestCase):
