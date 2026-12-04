@@ -44,6 +44,7 @@ import urllib.request
 KIT = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("GROK_HOME", "/root")
 CLEANUP_SETUP = "https://raw.githubusercontent.com/rubisvika123-png/ai-victoriarubis/main/scripts/setup-nightly-cleanup.sh"
+LIMIT_WARN_SETUP = "https://raw.githubusercontent.com/rubisvika123-png/ai-victoriarubis/main/scripts/setup-limit-warn.sh"
 BRIDGE = os.environ.get("GROK_BRIDGE_DIR", "/root/grok-bridge")
 TEAM = os.environ.get("GROK_TEAM_DIR", "/root/grok-team")
 CONFIG = os.environ.get("GROK_TEAM_CONFIG", "/etc/grok-team.json")
@@ -199,6 +200,10 @@ def setup():
     if sh("systemctl is-enabled nightly-cleanup.timer").returncode != 0:
         r = sh(f"curl -fsSL {CLEANUP_SETUP} | bash")
         print("ночная чистка сервера в 4:00…", "ок" if r.returncode == 0 else "НЕ ВЫШЛО — поставь позже: curl -fsSL " + CLEANUP_SETUP + " | bash")
+    # limit warning at 80% (Вика 04.12.2026: on Grok the weekly limit used to run out without any warning)
+    if sh("systemctl is-enabled limit-warn.timer").returncode != 0:
+        r = sh(f"curl -fsSL {LIMIT_WARN_SETUP} | bash")
+        print("предупреждение о лимите при 80%…", "ок" if r.returncode == 0 else "НЕ ВЫШЛО — поставь позже: curl -fsSL " + LIMIT_WARN_SETUP + " | bash")
     print(f"Готово: Cursor CLI {AGENT_BIN}, мост {BRIDGE}, папка команды {TEAM}, обновление раз в час.")
     print(f"Дальше: вход в Cursor — NO_OPEN_BROWSER=1 {AGENT_BIN} login")
 
