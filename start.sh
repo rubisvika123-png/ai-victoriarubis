@@ -100,7 +100,7 @@ case "$(basename "$PWD")" in
   *) MODEL_DEFAULT=claude-opus-5-5 ;;
 esac
 MODEL="${AGENT_MODEL:-$MODEL_DEFAULT}"
-exec env IS_SANDBOX=1 claude "${CONT[@]}" \
+exec env IS_SANDBOX=1 CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 claude "${CONT[@]}" \
   --dangerously-skip-permissions \
   --model "$MODEL" \
   --dangerously-load-development-channels server:dashi-channel
