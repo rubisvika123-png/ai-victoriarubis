@@ -163,6 +163,13 @@ def fit_video(path, limit=TG_FILE_MAX - 3 * 1024 * 1024):
 
 
 
+def upload_method(path, as_document=False):
+    """Playable video by default. as_document keeps the original bytes (no Telegram recompress)."""
+    if not as_document and path.lower().endswith((".mp4", ".mov")):
+        return "sendVideo", "video"
+    return "sendDocument", "document"
+
+
 def upload_failed(stdout):
     """Telegram's answer to sendVideo/sendDocument; None when the file arrived, else a short reason.
     02.12 Татьяна: «первый вижу, остальные три не пришли» — curl's answer was never read, so a failed
@@ -227,7 +234,18 @@ def files_in(text, base):
         big_video = p.lower().endswith((".mp4", ".mov")) and os.path.isfile(p)  # too big → fit_video() shrinks a copy
         if os.path.isfile(p) and p not in out and (os.path.getsize(p) <= TG_FILE_MAX or big_video):
             out.append(p)
-    return out[:5]
+    return out
+
+
+def files_to_send(files):
+    """11.12 Татьяна English, агент мебели: the answer listed 4 reels and a pile of frame jpgs.
+    Only the first 5 paths were attached and stripped, so the reels stayed in the chat as bare
+    server addresses. Send the videos. Frames are how the agent looked, not a second delivery.
+    With no video, keep the old cap of 5 pictures or documents."""
+    videos = [f for f in files if f.lower().endswith((".mp4", ".mov"))]
+    if videos:
+        return videos[:8]
+    return files[:5]
 
 
 def parse_stream(stdout):
@@ -427,11 +445,20 @@ class ClaudeStream:
 
 # Owner's name as the agent hears it: ours «Виктория»; a student's bridge gets OWNER_FORMS=владелец|владельца|владельцу
 # from the migrator (25.11: student agents were told «передал по просьбе Виктории»). nominative|genitive|dative.
-OWNER_NOM, OWNER_GEN, OWNER_DAT = (os.environ.get("OWNER_FORMS", "Виктория|Виктории|Виктории").split("|") + ["", ""])[:3]
+def parse_owner_forms(raw=None):
+    val = (raw if raw is not None else os.environ.get("OWNER_FORMS", "")).strip() or "Виктория|Виктории|Виктории"
+    parts = [p.strip() for p in val.split("|")]
+    while len(parts) < 3:
+        parts.append(parts[0] if parts else "владелец")
+    return tuple(parts[:3])
+
+
+OWNER_NOM, OWNER_GEN, OWNER_DAT = parse_owner_forms()
 
 
 class Bridge:
     def __init__(self, env):
+        self._owner_forms = parse_owner_forms(env.get("OWNER_FORMS"))
         self.token = env["TELEGRAM_BOT_TOKEN"]
         # ALLOWED_CHAT may list several owners «id1,id2» (30.11: a student shares her team with a partner).
         # The first is the main owner: reminders, schedules and reports go there; each person gets answers in own chat.
@@ -453,10 +480,17 @@ class Bridge:
         self.albums, self.album_timers = {}, {}
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        self.answering = False  # True while a turn is being answered, even though that item already left the queue
+        # Reels must arrive as a file: Telegram recompresses sendVideo (Vika 03.10). Opt-in per agent.
+        self.video_as_document = env.get("VIDEO_AS_DOCUMENT", "") == "1"
 
     @property
     def owners(self):  # tests build bridges without __init__ and set only .chat
         return getattr(self, "_owners", None) or {self.chat}
+
+    @property
+    def owner_forms(self):  # tests build bridges without __init__
+        return getattr(self, "_owner_forms", None) or (OWNER_NOM, OWNER_GEN, OWNER_DAT)
 
     # --- live log: what the agent is doing right now (`grok <имя>` shows it, Vika 30.11) ---
     def live(self, text):
@@ -676,10 +710,16 @@ class Bridge:
     def send(self, text, chat=None, reply_to=None):
         text = tables_to_text(text)
         chat = chat or self.chat
-        files = files_in(text, self.dir)
-        if files:
-            # also catch relative mentions (materials/out/x.mp4) by their basename
-            text = hide_paths(text, files + [os.path.relpath(f, self.dir) for f in files]) or "Готово, файл ниже."
+        mentioned = files_in(text, self.dir)
+        files = files_to_send(mentioned)
+        if mentioned:
+            rels = []
+            for f in mentioned:
+                try:
+                    rels.append(os.path.relpath(f, self.dir))
+                except ValueError:
+                    pass
+            text = hide_paths(text, mentioned + rels) or ("Готово, файл ниже." if files else "Готово.")
         for part in chunks(text):
             extra = {"reply_to_message_id": reply_to, "allow_sending_without_reply": "true"} if reply_to else {}
             reply_to = None  # only the first part answers the student's message
@@ -701,7 +741,7 @@ class Bridge:
                     continue
                 path = small
             # the agent can only print a path; the bridge delivers the file (montage reels, images)
-            method, field = ("sendVideo", "video") if path.lower().endswith((".mp4", ".mov")) else ("sendDocument", "document")
+            method, field = upload_method(path, getattr(self, "video_as_document", False))
             sent = subprocess.run(["curl", "-s", "-m", "300", f"https://api.telegram.org/bot{self.token}/{method}",
                                    "-F", f"chat_id={chat}", "-F", f"{field}=@{path}"], capture_output=True, text=True)
             why = upload_failed(sent.stdout)
@@ -718,9 +758,15 @@ class Bridge:
                     self.wake.clear()
                     continue
                 prompt = self.queue.pop(0)
+            look_stop, status_id = (None, None)
             if prompt is not None:
+                # Bare screenshots used to sit here for up to a minute with no «Печатает…» (Vika 10.12).
+                look_stop, status_id = self.arm_screen_look(prompt)
                 prompt = self.gather(prompt)
             if prompt is None:
+                if look_stop:
+                    look_stop.set()
+                self.drop_bubble(status_id)
                 self._writing = True  # warm-up text is not a turn: keep it out of the room log
                 self.warmup()
                 continue
@@ -728,12 +774,15 @@ class Bridge:
             prompt = self.render(item)
             self._write(os.path.join(self.state_dir, "origin.txt"), item["kind"])  # tasks.py anti ping-pong
             self.current = item if item["kind"] != "vika" else item["text"]
-            stop = threading.Event()
+            stop = look_stop if look_stop is not None else threading.Event()
             group = item["kind"] == "group"
-            threading.Thread(target=self.typing_loop, args=(stop, item.get("chat")), daemon=True).start()
-            status_id = None if group else self.status_bubble(item.get("chat"))  # no «Печатает…» bubbles in the course chat
+            if look_stop is None and not group:  # screenshots already started this before the wait
+                threading.Thread(target=self.typing_loop, args=(stop, item.get("chat")), daemon=True).start()
+            if status_id is None and not group:  # no «Печатает…» bubbles in the course chat
+                status_id = self.status_bubble(item.get("chat"))
             started = time.time()
             self._writing = False
+            self.answering = True
             self.live(f"📩 {LIVE_KIND.get(item['kind'], 'Задача')}: {short(item_text(item), 200)}")
             try:
                 answer, is_error = self.ask(prompt)
@@ -762,18 +811,23 @@ class Bridge:
             self._write(os.path.join(self.state_dir, "origin.txt"), "vika")
             if item["kind"] == "report":
                 self.current = None
+                self.answering = False
                 self._save_pending()
                 continue  # Vika already got the result from the other agent's bot
+            quiet = is_silence(answer)  # before the «Задача от агента» prefix, or it no longer matches
             if item["kind"] == "handoff":
                 answer = f"Задача от агента «{tasks.NAMES.get(item['from'], item['from'])}»:\n\n" + answer
                 tasks.append(os.path.join(tasks.sdir(item["from"]), "inbox.jsonl"),
                              {"kind": "report", "from": self.agent, "text": answer[:3000]})
-            if group and is_silence(answer):
+            if quiet or (group and is_silence(answer)):
+                # 11.12 Vika: «МОЛЧУ» in her chat is noise. It only means the course chat stays quiet.
                 self.current = None
+                self.answering = False
                 self._save_pending()
                 continue
             self.deliver(answer, item.get("chat"), item.get("reply_to"))
             self.current = None  # only now: the answer is in Telegram (Grok review 24.11)
+            self.answering = False
             self._save_pending()
 
     def self_check(self, item, answer):
@@ -782,7 +836,7 @@ class Bridge:
         Any failure here keeps the original answer — the check must never eat a finished result."""
         if item.get("kind") in CHECK_SKIP or os.environ.get("SELF_CHECK", "1") == "0":
             return answer
-        media = [f for f in files_in(answer, self.dir) if f.lower().endswith(CHECK_EXT)]
+        media = [f for f in files_to_send(files_in(answer, self.dir)) if f.lower().endswith(CHECK_EXT)]
         if not media:
             return answer
         shots = []
@@ -802,6 +856,10 @@ class Bridge:
             return answer
         if is_error or not (verdict or "").strip() or is_ok_verdict(verdict):
             return answer
+        if not [f for f in files_in(verdict, self.dir) if f.lower().endswith(CHECK_EXT)]:
+            # 09.12 Степан: the agent answered «SEND» instead of «ОК»; the bridge sent «SEND» to the owner and the
+            # pictures were lost. A real fix re-sends the files; a reply without files is not a fix — keep the original.
+            return answer
         return verdict
 
     def deliver(self, answer, chat=None, reply_to=None):
@@ -819,25 +877,26 @@ class Bridge:
 
     def render(self, item):
         """Text the agent sees for a queue item (Vika's own message, a handed task, a report, a schedule)."""
+        owner_nom, owner_gen, owner_dat = self.owner_forms
         who = tasks.NAMES.get(item.get("from", ""), item.get("from", ""))
         if item["kind"] == "handoff":
-            return (f"ЗАДАЧА ОТ АГЕНТА «{who}» (передал по просьбе {OWNER_GEN}): {item['text']}\n\n"
-                    f"Сделай. Твой ответ сам уйдёт {OWNER_DAT} в твой бот, а отправителю — отчёт. Дальше по цепочке не передавай.")
+            return (f"ЗАДАЧА ОТ АГЕНТА «{who}» (передал по просьбе {owner_gen}): {item['text']}\n\n"
+                    f"Сделай. Твой ответ сам уйдёт {owner_dat} в твой бот, а отправителю — отчёт. Дальше по цепочке не передавай.")
         if item["kind"] == "report":
             return (f"ОТЧЁТ ОТ АГЕНТА «{who}» по задаче, которую ты передавал:\n{item['text']}\n\n"
-                    f"{OWNER_NOM} этот ответ уже получил(а). Просто прими к сведению, ответь одним словом: принято.")
+                    f"{owner_nom} этот ответ уже получил(а). Просто прими к сведению, ответь одним словом: принято.")
         if item["kind"] == "remind":
             what = "\n".join("- " + t for t in item["texts"])
-            return (f"НАПОМИНАНИЕ ПОДОШЛО (его поставил(а) {OWNER_NOM}). Напомни {OWNER_DAT} сейчас одним сообщением:\n" + what +
+            return (f"НАПОМИНАНИЕ ПОДОШЛО (его поставил(а) {owner_nom}). Напомни {owner_dat} сейчас одним сообщением:\n" + what +
                     "\n\nПиши живо и тепло, как близкий помощник: обратись по имени, коротко, по-человечески, "
                     "можно одно уместное эмодзи; если есть что-то полезное к делу (ссылка, сумма, срок из памяти) — добавь одной строкой. "
                     "Без слова «Напоминание:» в начале, без списков и заголовков, если пункт один.")
         if item["kind"] == "group":
-            return (f"СООБЩЕНИЕ В ЧАТЕ КУРСА (группа, не личка {OWNER_GEN}):\n{item['text']}\n\n"
+            return (f"СООБЩЕНИЕ В ЧАТЕ КУРСА (группа, не личка {owner_gen}):\n{item['text']}\n\n"
                     "Ответ уйдёт в группу ответом на это сообщение — начни его с @ника автора из строки «ник автора для отметки» "
                     "(нет ника — по имени без @). Если по правилам чата отвечать не нужно — ответь ровно одним словом: МОЛЧУ")
         if item["kind"] == "room":
-            return (f"СООБЩЕНИЕ ИЗ КОМНАТЫ НА СЕРВЕРЕ ({OWNER_NOM} зашёл(а) на сервер командой grok и пишет тебе прямо там): "
+            return (f"СООБЩЕНИЕ ИЗ КОМНАТЫ НА СЕРВЕРЕ ({owner_nom} зашёл(а) на сервер командой grok и пишет тебе прямо там): "
                     f"{item['text']}\n\nТвой ответ увидят и в окне сервера, и в Telegram. Если спрашивают, почему ты молчал(а) — "
                     f"сам(а) посмотри журнал своего моста (journalctl -u grok-bridge@{self.agent} -n 80) и свои последние действия, "
                     "назови причину и почини.")
@@ -845,7 +904,7 @@ class Bridge:
             return (f"[Пишет второй человек с полным доступом к тебе (Telegram {item['chat']}), не основной владелец. "
                     f"Отвечай ему так же, как владельцу.]\n{item['text']}")
         if item["kind"] == "schedule":
-            return f"ЗАДАЧА ПО РАСПИСАНИЮ #{item.get('id')} (её поставил(а) {OWNER_NOM}): {item['text']}"
+            return f"ЗАДАЧА ПО РАСПИСАНИЮ #{item.get('id')} (её поставил(а) {owner_nom}): {item['text']}"
         return item["text"]
 
     def handle_group(self, msg):
@@ -870,6 +929,18 @@ class Bridge:
         """A group the bot was added to but is not switched on for (lesson «ИИ-куратор», 26.11): remember its id so
         `grok.py group <agent>` can switch it on without the owner hunting for the number. Nothing is answered there."""
         chat = msg.get("chat") or {}
+        if chat.get("type") == "private":
+            # 07.12: a stranger wrote in private — remember id+@nick, so the owner can be asked «add @nick» and the id
+            # found here (Telegram never gives an id by @nick). Nothing is answered.
+            path = os.path.join(self.state_dir, "seen-people.json")
+            try:
+                seen = json.load(open(path, encoding="utf-8"))
+            except (OSError, ValueError):
+                seen = {}
+            seen[str(chat["id"])] = {"username": chat.get("username", ""), "name": chat.get("first_name", ""),
+                                     "at": int(time.time())}
+            self._write(path, json.dumps(seen, ensure_ascii=False))
+            return
         if chat.get("type") not in ("group", "supergroup"):
             return
         path = os.path.join(self.state_dir, "seen-groups.json")
@@ -951,11 +1022,29 @@ class Bridge:
         if parts:
             self.enqueue(self.owner_item(f"[альбом: {len(parts)} файлов, по порядку]\n" + "\n".join(parts), cid))
 
+    def arm_screen_look(self, prompt):
+        """Show «Печатает…» the moment bare screenshots arrive, before the wait for a caption (Vika 10.12).
+
+        A photo with no words still waits up to MEDIA_WAIT so a voice that follows stays one turn.
+        That wait used to be completely silent, so it looked like the screenshots were ignored.
+        """
+        if isinstance(prompt, dict) and prompt.get("kind") not in ("vika",):
+            return None, None
+        text = prompt if isinstance(prompt, str) else prompt.get("text", "")
+        if not media_only(text):
+            return None, None
+        chat = prompt.get("chat") if isinstance(prompt, dict) else None
+        stop = threading.Event()
+        threading.Thread(target=self.typing_loop, args=(stop, chat), daemon=True).start()
+        return stop, self.status_bubble(chat)
+
     def enqueue(self, prompt):
         with self.lock:
             self.queue.append(prompt)
             self._save_pending()
-            busy = len(self.queue) > 1
+            # The item being answered is already out of the queue, so the first follow-up has len == 1
+            # and used to get no «Принял» at all (Vika 10.12: screenshots while a turn is running).
+            busy = len(self.queue) > 1 or getattr(self, "answering", False)
         self.wake.set()
         if busy and (not isinstance(prompt, dict) or prompt.get("kind") == "vika"):  # owners' own messages only
             self.send("Принял, отвечу после текущего ответа.", prompt.get("chat") if isinstance(prompt, dict) else None)
@@ -1055,7 +1144,8 @@ class Bridge:
                     except Exception as e:
                         print("handle failed:", e, file=sys.stderr, flush=True)
                         if str(u["message"].get("chat", {}).get("id")) in self.owners:
-                            self.enqueue(f"[сообщение {OWNER_GEN} не удалось обработать ({e}). Скажи {OWNER_DAT}, что оно не дошло, и попроси прислать ещё раз]")
+                            _, owner_gen, owner_dat = self.owner_forms
+                            self.enqueue(f"[сообщение {owner_gen} не удалось обработать ({e}). Скажи {owner_dat}, что оно не дошло, и попроси прислать ещё раз]")
 
 
 LIVE_KIND = {"vika": "Сообщение из Telegram", "room": "Сообщение из комнаты", "group": "Сообщение в чате курса",
@@ -1094,8 +1184,24 @@ def load_env(path):
     return env
 
 
+def apply_env(env):
+    """Apply settings from <agent>.env to module globals and os.environ (17.12).
+
+    The systemd unit passes <agent>.env as argv[1] without EnvironmentFile, so module-level
+    os.environ reads (OWNER_FORMS in tasks.py, KIE_API_KEY in agent skills, SELF_CHECK) missed it.
+    """
+    global TIMEOUT, OWNER_NOM, OWNER_GEN, OWNER_DAT
+    if env.get("TURN_TIMEOUT", "").isdigit():  # per-agent limit in its env file, e.g. 3600 for a montage agent
+        TIMEOUT = int(env["TURN_TIMEOUT"])
+    if env.get("OWNER_FORMS"):
+        OWNER_NOM, OWNER_GEN, OWNER_DAT = parse_owner_forms(env["OWNER_FORMS"])
+        os.environ["OWNER_FORMS"] = "|".join((OWNER_NOM, OWNER_GEN, OWNER_DAT))
+    for k in ("KIE_API_KEY", "SELF_CHECK"):
+        if env.get(k) and k not in os.environ:
+            os.environ[k] = env[k]
+
+
 if __name__ == "__main__":
     _env = load_env(sys.argv[1])
-    if _env.get("TURN_TIMEOUT", "").isdigit():  # per-agent limit in its env file, e.g. 3600 for a montage agent
-        TIMEOUT = int(_env["TURN_TIMEOUT"])
+    apply_env(_env)
     Bridge(_env).run()

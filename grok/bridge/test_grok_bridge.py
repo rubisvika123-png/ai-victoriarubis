@@ -474,6 +474,26 @@ class HidePathsTest(unittest.TestCase):
         self.assertIn("Обложка как в прошлых роликах.", out)
         self.assertEqual(gb.hide_paths(f"`{f}`", [f]), "")
 
+    def test_paths_past_the_old_cap_of_five_are_hidden(self):
+        """11.12 Татьяна English: 4 reels plus frames. The first 5 were hidden, the reels stayed as addresses."""
+        with tempfile.TemporaryDirectory() as d:
+            names = ["01.mp4", "02.mp4", "03.mp4", "04.mp4", "a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+            paths = []
+            for name in names:
+                p = os.path.join(d, name)
+                with open(p, "wb") as fh:
+                    fh.write(b"x")
+                paths.append(p)
+            text = "Готово\n" + "\n".join(paths)
+            mentioned = gb.files_in(text, d)
+            self.assertEqual(len(mentioned), 8)
+            self.assertEqual([os.path.basename(p) for p in gb.files_to_send(mentioned)],
+                             ["01.mp4", "02.mp4", "03.mp4", "04.mp4"])
+            out = gb.hide_paths(text, mentioned)
+            self.assertNotIn(".mp4", out)
+            self.assertNotIn(".jpg", out)
+            self.assertIn("Готово", out)
+
 
 class FitVideoTest(unittest.TestCase):
     def test_too_big_reel_is_shrunk_not_dropped(self):
@@ -555,6 +575,28 @@ class GatherTest(unittest.TestCase):
         self.assertFalse(gb.media_only("[фото: a]\nсделай ярче"))
         self.assertFalse(gb.media_only("[голосовое, расшифровка] привет"))
 
+    def test_bare_screenshots_show_typing_immediately(self):
+        """10.12 Vika: a photo with no words sat silent for a minute, so it looked unseen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self.mk(tmp)
+            b.status_bubble = lambda chat=None: 7
+            b.typing_loop = lambda *a, **k: None
+            stop, mid = b.arm_screen_look("[фото: /x.jpg — открой и посмотри]")
+            self.assertEqual(mid, 7)
+            self.assertIsNotNone(stop)
+            self.assertEqual(b.arm_screen_look("задача текстом"), (None, None))
+            self.assertEqual(b.arm_screen_look({"kind": "group", "text": "[фото: /x.jpg]"}), (None, None))
+            stop2, mid2 = b.arm_screen_look("[альбом: 2 файлов, по порядку]\n[фото: a]\n[фото: b]")
+            self.assertEqual(mid2, 7)
+            self.assertIsNotNone(stop2)
+
+    def test_screenshot_during_a_turn_is_acked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = Fake(tmp)
+            b.answering = True
+            b.handle({"chat": {"id": 42}, "text": "[фото: /x.jpg — открой и посмотри]"})
+            self.assertEqual(b.sent, ["Принял, отвечу после текущего ответа."])
+
 
 class UploadFailedTest(unittest.TestCase):
     """02.12 Татьяна: 3 of 4 reels «не пришли» silently — the bridge now reads Telegram's answer."""
@@ -615,6 +657,16 @@ class SelfCheckTest(unittest.TestCase):
             out = b.self_check({"kind": "vika", "text": "карусель"}, f"Готово {pic}")
             self.assertTrue(out.startswith("Исправила"))
 
+    def test_short_verdict_without_files_keeps_answer(self):
+        # 09.12 Степан: на проверку агент ответил «SEND» вместо «ОК» — мост отправил владельцу «SEND»,
+        # а картинки пропали. Исправленный ответ без файлов — не исправление, оставляем исходный.
+        with tempfile.TemporaryDirectory() as tmp:
+            pic = os.path.join(tmp, "slide.jpg")
+            open(pic, "wb").write(b"x")
+            for v in ("SEND", "Отправляй", "готово, всё верно", "Да"):
+                b = self._bridge(tmp, v)
+                self.assertEqual(b.self_check({"kind": "vika", "text": "x"}, f"Готово {pic}"), f"Готово {pic}", v)
+
     def test_reports_and_group_skip(self):
         with tempfile.TemporaryDirectory() as tmp:
             pic = os.path.join(tmp, "slide.jpg")
@@ -644,3 +696,75 @@ class SelfCheckTest(unittest.TestCase):
             frames = gb.video_frames(vid, os.path.join(tmp, "check"))
             self.assertEqual(len(frames), 3)
             self.assertTrue(all(os.path.getsize(f) > 0 for f in frames))
+
+
+class OwnerFormsTest(unittest.TestCase):
+    """17.12: OWNER_FORMS in <agent>.env was ignored because the bridge only read os.environ at import."""
+
+    def test_bridge_render_uses_env_owner_forms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = gb.Bridge({"TELEGRAM_BOT_TOKEN": "t", "ALLOWED_CHAT": "1", "AGENT_DIR": tmp,
+                           "STATE_DIR": os.path.join(tmp, "state-assistant"),
+                           "OWNER_FORMS": "владелец|владельца|владельцу"})
+            for item in (
+                {"kind": "remind", "texts": ["позвонить"]},
+                {"kind": "schedule", "id": 1, "text": "сводка"},
+                {"kind": "handoff", "from": "techspec", "text": "проверь"},
+                {"kind": "report", "from": "techspec", "text": "готово"},
+                {"kind": "room", "text": "привет"},
+                {"kind": "group", "text": "вопрос"},
+            ):
+                out = b.render(item)
+                self.assertNotIn("Виктор", out, f"leaked default name in {item['kind']}: {out}")
+            self.assertIn("поставил(а) владелец", b.render({"kind": "remind", "texts": ["x"]}))
+            self.assertIn("Напомни владельцу", b.render({"kind": "remind", "texts": ["x"]}))
+            self.assertIn("по просьбе владельца", b.render({"kind": "handoff", "from": "techspec", "text": "x"}))
+
+    def test_apply_env_exports_owner_forms_and_keys(self):
+        old_env = {k: os.environ.get(k) for k in ("OWNER_FORMS", "KIE_API_KEY", "SELF_CHECK")}
+        old_t = gb.TIMEOUT
+        old_forms = (gb.OWNER_NOM, gb.OWNER_GEN, gb.OWNER_DAT)
+        try:
+            for k in old_env:
+                os.environ.pop(k, None)
+            gb.apply_env({"OWNER_FORMS": "Светлана|Светланы|Светлане", "KIE_API_KEY": "k123",
+                          "SELF_CHECK": "0", "TURN_TIMEOUT": "2400"})
+            self.assertEqual(os.environ.get("OWNER_FORMS"), "Светлана|Светланы|Светлане")
+            self.assertEqual(os.environ.get("KIE_API_KEY"), "k123")
+            self.assertEqual(os.environ.get("SELF_CHECK"), "0")
+            self.assertEqual(gb.TIMEOUT, 2400)
+            self.assertEqual((gb.OWNER_NOM, gb.OWNER_GEN, gb.OWNER_DAT), ("Светлана", "Светланы", "Светлане"))
+        finally:
+            gb.TIMEOUT = old_t
+            gb.OWNER_NOM, gb.OWNER_GEN, gb.OWNER_DAT = old_forms
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_tasks_handoff_reads_owner_forms_from_agent_env(self):
+        import tasks
+        old_base = tasks.BASE
+        old_of = os.environ.pop("OWNER_FORMS", None)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tasks.BASE = tmp
+                os.makedirs(os.path.join(tmp, "state-assistant"))
+                os.makedirs(os.path.join(tmp, "state-techspec"))
+                with open(os.path.join(tmp, "assistant.env"), "w", encoding="utf-8") as f:
+                    f.write('OWNER_FORMS="владелец|владельца|владельцу"\n')
+                res = tasks.handoff("assistant", "techspec", "почини")
+                self.assertIn("владельцу", res)
+                self.assertNotIn("Виктор", res)
+                with open(os.path.join(tmp, "state-assistant", "origin.txt"), "w", encoding="utf-8") as f:
+                    f.write("handoff")
+                deny = tasks.handoff("assistant", "techspec", "ещё раз")
+                self.assertIn("владельца", deny)
+                self.assertIn("владельцу", deny)
+                self.assertNotIn("Виктор", deny)
+        finally:
+            tasks.BASE = old_base
+            if old_of is not None:
+                os.environ["OWNER_FORMS"] = old_of
+

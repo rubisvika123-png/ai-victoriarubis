@@ -196,12 +196,18 @@ def setup():
     line = f"17 * * * * GROK_TEAM_CONFIG={CONFIG} /usr/bin/python3 {BRIDGE}/grok-sync.py >> {TEAM}/grok-sync.log 2>&1  # grok-team"
     if CONFIG not in cron:
         subprocess.run(["crontab", "-"], input=cron.rstrip("\n") + "\n" + line + "\n", text=True)
+    # 07.12.2026: setup with GROK_HOME≠/root (a client user on OUR shared server) ran the student cleanup at once and
+    # wiped 5 GB of every agent's Telegram media there. Server-wide chores belong only to a student's own server (root).
+    if HOME != "/root" or os.environ.get("GROK_SKIP_SERVER_CHORES"):
+        print("ночная чистка и предупреждение о лимите — пропускаю: это не собственный сервер ученика")
     # nightly server cleanup for every student (Вика 04.12.2026: «у них этого нет… ученик должен сразу ставить»)
-    if sh("systemctl is-enabled nightly-cleanup.timer").returncode != 0:
+    elif sh("systemctl is-enabled nightly-cleanup.timer").returncode != 0:
         r = sh(f"curl -fsSL {CLEANUP_SETUP} | bash")
         print("ночная чистка сервера в 4:00…", "ок" if r.returncode == 0 else "НЕ ВЫШЛО — поставь позже: curl -fsSL " + CLEANUP_SETUP + " | bash")
     # limit warning at 80% (Вика 04.12.2026: on Grok the weekly limit used to run out without any warning)
-    if sh("systemctl is-enabled limit-warn.timer").returncode != 0:
+    if HOME != "/root" or os.environ.get("GROK_SKIP_SERVER_CHORES"):
+        pass
+    elif sh("systemctl is-enabled limit-warn.timer").returncode != 0:
         r = sh(f"curl -fsSL {LIMIT_WARN_SETUP} | bash")
         print("предупреждение о лимите при 80%…", "ок" if r.returncode == 0 else "НЕ ВЫШЛО — поставь позже: curl -fsSL " + LIMIT_WARN_SETUP + " | bash")
     print(f"Готово: Cursor CLI {AGENT_BIN}, мост {BRIDGE}, папка команды {TEAM}, обновление раз в час.")
@@ -409,9 +415,25 @@ def claude_units(agent_dir):
         except OSError:
             continue
         wd = re.search(r"^WorkingDirectory=(\S+)", text, re.M)
-        if wd and os.path.realpath(wd.group(1)) == os.path.realpath(agent_dir) and SVC not in uf:
+        if not (wd and os.path.realpath(wd.group(1)) == os.path.realpath(agent_dir) and SVC not in uf):
+            continue
+        # a helper in the same folder is not the agent (11.12 Oksana: autopost publishes
+        # to TG/VK from /root/ai-assistant and was stopped together with Liza)
+        if re.search(r"start\.sh|tmux |[/ ]claude( |$)", text):
             out.append(os.path.basename(uf))
     return out
+
+
+def room_tmux_cmds(room, args):
+    """The course starter isolates each agent on `tmux -L ROOM`. Crons type there.
+    Older rooms and this kit use the default tmux server. Touch both, or the
+    morning plan never reaches the agent (Oksana 11.12)."""
+    return [["tmux", *args], ["tmux", "-L", room, *args]]
+
+
+def run_room_tmux(room, args):
+    for cmd in room_tmux_cmds(room, args):
+        sh(cmd)
 
 
 def watchdog_toggle(agent_dir, off=True):
@@ -430,7 +452,11 @@ def watchdog_toggle(agent_dir, off=True):
                                     if os.path.realpath(x.group(3)) == agent else x.group(0)),
                          s, flags=re.M)
         else:
-            new = re.sub(r'^(\s*)# \[([^\]]+)\]="([^"]+)"  # на Grok', r'\1[\2]="\3"', s, flags=re.M)
+            # only this agent: uncommenting every «# на Grok» line revived the whole team (same bot, error 409)
+            new = re.sub(r'^(\s*)# \[([^\]]+)\]="([^"]+)"  # на Grok',
+                         lambda x: (f'{x.group(1)}[{x.group(2)}]="{x.group(3)}"'
+                                    if os.path.realpath(x.group(3)) == agent else x.group(0)),
+                         s, flags=re.M)
         if new != s:
             shutil.copy2(wd, wd + ".bak-claude-to-grok")
             with open(wd, "w", encoding="utf-8") as f:
@@ -450,18 +476,19 @@ def switch(name):
     if not logged_in():
         sys.exit(f"ОШИБКА: Cursor не вошёл — сначала NO_OPEN_BROWSER=1 {AGENT_BIN} login")
     agent_dir = cfg["agents"][name]["live"]
+    # rooms live in the watchdog list; toggling it comments those lines, so read them first
+    rooms = sorted(c2g().agent_rooms(agent_dir))
     wd = watchdog_toggle(agent_dir, off=True)
     units = claude_units(agent_dir)
     for u in units:
         sh(["systemctl", "disable", "--now", u])
-    rooms = sorted(c2g().agent_rooms(agent_dir))
+    fwd = f"GROK_BRIDGE_DIR={BRIDGE} python3 {os.path.join(BRIDGE, 'room_forwarder.py')} {name}"
     for room in rooms:
-        sh(["tmux", "kill-session", "-t", room])  # one bot token can't be polled by two engines
+        run_room_tmux(room, ["kill-session", "-t", room])  # one bot token can't be polled by two engines
     r = sh(["systemctl", "enable", "--now", f"{SVC}@{name}"])
     # cron scripts that typed tasks into the Claude room keep working: the room becomes a forwarder (25.11)
     for room in rooms:
-        sh(["tmux", "new-session", "-d", "-s", room,
-            f"GROK_BRIDGE_DIR={BRIDGE} python3 {os.path.join(BRIDGE, 'room_forwarder.py')} {name}"])
+        run_room_tmux(room, ["new-session", "-d", "-s", room, fwd])
     if rooms:  # remembered: the hourly sync puts a room back if a stopping Claude unit takes tmux down (26.11)
         cfg["agents"][name]["rooms"] = rooms
         save_cfg(cfg)
@@ -476,7 +503,7 @@ def back(name):
     agent_dir = cfg["agents"][name]["live"]
     sh(["systemctl", "disable", "--now", f"{SVC}@{name}"])
     for room in c2g().agent_rooms(agent_dir):  # drop the forwarder rooms so Claude can take its rooms back
-        sh(["tmux", "kill-session", "-t", room])
+        run_room_tmux(room, ["kill-session", "-t", room])
     wd = watchdog_toggle(agent_dir, off=False)
     units = claude_units(agent_dir)
     for u in units:

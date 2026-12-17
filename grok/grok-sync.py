@@ -299,9 +299,17 @@ def ensure_rooms(cfg, run=subprocess.run):
     back = []
     for name, info in cfg.get("agents", {}).items():
         for room in info.get("rooms", []):
-            if run(["tmux", "has-session", "-t", room], capture_output=True).returncode != 0:
-                run(["tmux", "new-session", "-d", "-s", room,
-                     f"GROK_BRIDGE_DIR={bridge} python3 {os.path.join(bridge, 'room_forwarder.py')} {name}"])
+            fwd = f"GROK_BRIDGE_DIR={bridge} python3 {os.path.join(bridge, 'room_forwarder.py')} {name}"
+            # default server, and the course private socket `tmux -L ROOM` (Oksana 11.12: morning plan)
+            targets = [(["tmux", "has-session", "-t", room], ["tmux", "new-session", "-d", "-s", room, fwd]),
+                       (["tmux", "-L", room, "has-session", "-t", room],
+                        ["tmux", "-L", room, "new-session", "-d", "-s", room, fwd])]
+            restored = False
+            for check, create in targets:
+                if run(check, capture_output=True).returncode != 0:
+                    run(create)
+                    restored = True
+            if restored:
                 back.append(room)
     if back:
         print("вернул комнаты-переходники:", ", ".join(back))
