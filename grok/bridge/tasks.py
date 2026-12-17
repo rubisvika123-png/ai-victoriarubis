@@ -13,7 +13,6 @@ Anti ping-pong (same rule as the live team): a task may be handed on ONLY from a
 from Vika herself (or her schedule). A turn that is itself a handed task or a report cannot hand on.
 """
 import argparse
-OWNER_NOM, OWNER_GEN, OWNER_DAT = (__import__("os").environ.get("OWNER_FORMS", "Виктория|Виктории|Виктории").split("|") + ["", ""])[:3]
 import datetime as dt
 import json
 import os
@@ -22,6 +21,31 @@ from zoneinfo import ZoneInfo
 
 BASE = os.environ.get("GROK_BRIDGE_DIR") or os.path.dirname(os.path.abspath(__file__))  
 NAMES = {"techspec": "техспец", "assistant": "ассистент", "marketer": "маркетолог", "montazher": "монтажёр", "kurator": "куратор Оля"}
+
+
+def owner_forms(agent=None):
+    raw = os.environ.get("OWNER_FORMS", "").strip()
+    if not raw and agent:
+        try:
+            with open(os.path.join(BASE, f"{agent}.env"), encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("OWNER_FORMS="):
+                        v = line.split("=", 1)[1].strip()
+                        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                            v = v[1:-1]
+                        raw = v.strip()
+                        break
+        except OSError:
+            pass
+    val = raw or "Виктория|Виктории|Виктории"
+    parts = [p.strip() for p in val.split("|")]
+    while len(parts) < 3:
+        parts.append(parts[0] if parts else "владелец")
+    return tuple(parts[:3])
+
+
+OWNER_NOM, OWNER_GEN, OWNER_DAT = owner_forms()
 
 
 def sdir(agent):
@@ -61,11 +85,12 @@ def handoff(src, dst, text):
         return "нельзя передать задачу самому себе"
     if not os.path.isdir(sdir(dst)):
         return f"нет такого агента-получателя: {dst}"
+    _, owner_gen, owner_dat = owner_forms(src)
     if origin(src) in ("handoff", "report"):
         return ("ОТКАЗ: эта задача сама пришла от другого агента — дальше по цепочке не передаю "
-                f"(правило команды: передаём только по просьбе {OWNER_GEN}). Сделай сам или ответь {OWNER_DAT}.")
+                f"(правило команды: передаём только по просьбе {owner_gen}). Сделай сам или ответь {owner_dat}.")
     append(os.path.join(sdir(dst), "inbox.jsonl"), {"kind": "handoff", "from": src, "text": text})
-    return f"передал ({NAMES.get(dst, dst)}): он сделает и ответит {OWNER_DAT} из своего бота, тебе придёт отчёт"
+    return f"передал ({NAMES.get(dst, dst)}): он сделает и ответит {owner_dat} из своего бота, тебе придёт отчёт"
 
 
 # --- cron ----------------------------------------------------------------------
