@@ -93,11 +93,11 @@ done
 # One-shot: a restart for an update keeps the conversation (the update command sets it).
 CONT=()
 if [ -f "$PLUGIN_DIR/state/continue-once" ]; then rm -f "$PLUGIN_DIR/state/continue-once"; CONT=(--continue); fi
-# Model (Vika 23.11.2026): every agent on Opus 5.5, the personal assistant
-# (folder name contains "assistant") on Sonnet 5.5. AGENT_MODEL overrides.
-case "$(basename "$PWD")" in
-  *assistant*) MODEL_DEFAULT=claude-sonnet-5-5 ;;
-  *) MODEL_DEFAULT=claude-opus-5-5 ;;
+# Model (Vika 22.12.2026): every agent on Opus 5.6, the personal assistant
+# (folder name contains "assistant") on Sonnet 5.6. AGENT_MODEL overrides.
+case "$(basename "$ROOT")" in
+  *assistant*) MODEL_DEFAULT=claude-sonnet-5-6 ;;
+  *) MODEL_DEFAULT=claude-opus-5-6 ;;
 esac
 MODEL="${AGENT_MODEL:-$MODEL_DEFAULT}"
 exec env IS_SANDBOX=1 CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 claude "${CONT[@]}" \
