@@ -15,8 +15,8 @@ Safety model:
 - anything outside the knowledge file is handed to the owner, not invented.
 
 Env: SECRETARY_BOT_TOKEN, SECRETARY_OWNER_ID, SECRETARY_KNOWLEDGE (path),
-     SECRETARY_STATE_DIR, SECRETARY_MODEL (default sonnet), SECRETARY_ENGINE (claude | hermes | cursor),
-     SECRETARY_USER (cursor engine: the unprivileged Linux user the model runs as, default «secretary»),
+     SECRETARY_STATE_DIR, SECRETARY_MODEL (default sonnet), SECRETARY_ENGINE (claude | hermes | cursor | google),
+     SECRETARY_USER (cursor/google engine: the unprivileged Linux user the model runs as, default «secretary»),
      SECRETARY_ONLY_CHATS (comma-separated chat ids; empty = every chat Telegram gives us).
 """
 import json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request
@@ -105,10 +105,36 @@ def cursor_model(user, model, runner=subprocess.run):
     return run
 
 
+def google_argv(user, workdir, model, text):
+    # 22.12.2026 Google students (Antigravity CLI `agy`): strangers write here, so run as an
+    # unprivileged Linux user (`secretary`) that cannot read /root (bot token, owner's files),
+    # inside an empty workdir, with --sandbox and --disable-slash-commands (and never --dangerously-skip-permissions).
+    home = f"/home/{user}"
+    return ["runuser", "-u", user, "--", "env", f"HOME={home}", "SSH_CONNECTION=1",
+            f"PATH={home}/.local/bin:/usr/local/bin:/usr/bin:/bin",
+            "agy", "--sandbox", "--disable-slash-commands", "--model", model,
+            "--output-format", "text", "-p", text]
+
+
+def google_model(user, model, runner=subprocess.run):
+    workdir = f"/home/{user}/work"
+    def run(system, prompt):
+        r = runner(google_argv(user, workdir, model, system + "\n\n" + prompt),
+                   capture_output=True, text=True, timeout=180, cwd=workdir)
+        out = (r.stdout or "").strip()
+        if r.returncode != 0 or not out:
+            raise RuntimeError(f"google exit {r.returncode}: {(r.stderr or '').strip()[:300]}")
+        return out
+    return run
+
+
 def pick_model(engine, model, workdir):
     if engine == "cursor":
         return cursor_model(os.environ.get("SECRETARY_USER", "secretary"),
                             model if model.startswith("grok") else "grok-4.7-medium")
+    if engine in ("google", "agy"):
+        return google_model(os.environ.get("SECRETARY_USER", "secretary"),
+                            model if model.startswith("gemini") else "gemini-4-neon-medium")
     return hermes_model(workdir) if engine == "hermes" else claude_model(model, workdir)
 
 

@@ -188,4 +188,25 @@ assert run("СИСТЕМА", "ВОПРОС") == "Маникюр стоит 2000 
 assert "СИСТЕМА" in seen2["cmd"][-1] and "ВОПРОС" in seen2["cmd"][-1]
 assert sec.pick_model("cursor", "sonnet", "/tmp").__name__ == "run"
 
+# 22.12.2026 Google students (Antigravity CLI `agy`): runs as unprivileged `secretary` with --sandbox,
+# --disable-slash-commands, SSH_CONNECTION=1, never --dangerously-skip-permissions.
+argv = sec.google_argv("secretary", "/home/secretary/work", "gemini-4-neon-medium", "ТЕКСТ")
+assert argv[:3] == ["runuser", "-u", "secretary"], "never as root"
+assert "--dangerously-skip-permissions" not in argv
+assert "--sandbox" in argv and "--disable-slash-commands" in argv
+assert "SSH_CONNECTION=1" in argv and "HOME=/home/secretary" in argv
+assert argv[argv.index("--model") + 1] == "gemini-4-neon-medium"
+assert argv[-2:] == ["-p", "ТЕКСТ"]
+seen3 = {}
+class R3:
+    returncode = 0; stdout = "Маникюр стоит 2000 рублей.\n"; stderr = ""
+def fake_run3(cmd, **kw):
+    seen3["cmd"] = cmd; seen3["cwd"] = kw.get("cwd"); return R3()
+run = sec.google_model("secretary", "gemini-4-neon-medium", runner=fake_run3)
+assert run("СИСТЕМА", "ВОПРОС") == "Маникюр стоит 2000 рублей."
+assert "СИСТЕМА" in seen3["cmd"][-1] and "ВОПРОС" in seen3["cmd"][-1]
+assert seen3["cwd"] == "/home/secretary/work"
+assert sec.pick_model("google", "sonnet", "/tmp").__name__ == "run"
+assert sec.pick_model("agy", "sonnet", "/tmp").__name__ == "run"
+
 print("PASS")

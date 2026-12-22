@@ -228,12 +228,11 @@ PY
   [ -n "$UNITFILE" ] && UNITS+=("$(basename "$UNITFILE" .service)")
 done
 
-[ "$FOUND" = 1 ] || die "не нашёл ни одного агента в $AGENTS_ROOT/*/dashi-plugin-claude-code — покажи владельцу ls $AGENTS_ROOT"
-
 # Агенты на Grok (Cursor, 26.11.2026): Cursor берёт подключения не из папки
 # агента, а из одного общего файла ~/.cursor/mcp.json — прописываем браузер и туда.
 CURSOR_MCP=${AGENT_BROWSER_CURSOR_MCP:-$HOME/.cursor/mcp.json}
 if [ -d "$(dirname "$CURSOR_MCP")" ]; then
+  FOUND=1
   python3 - "$CURSOR_MCP" "$PORT" "$MCPNAME" <<'PY' || die "не получилось прописать браузер в $CURSOR_MCP"
 import json, os, sys
 path, port, name = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -255,6 +254,37 @@ PY
     UNITS+=("${U%.service}")
   done
 fi
+
+# Агенты на Google (Antigravity, 22.12.2026): Antigravity берёт подключения из
+# одного общего файла ~/.gemini/config/mcp_config.json — прописываем браузер и туда.
+GEMINI_MCP=${AGENT_BROWSER_GEMINI_MCP:-$HOME/.gemini/config/mcp_config.json}
+GEMINI_TEAM_CFG=${AGENT_BROWSER_GOOGLE_CONFIG:-/etc/google-team.json}
+if [ -d "$(dirname "$GEMINI_MCP")" ] || [ -f "$GEMINI_TEAM_CFG" ]; then
+  FOUND=1
+  mkdir -p "$(dirname "$GEMINI_MCP")"
+  python3 - "$GEMINI_MCP" "$PORT" "$MCPNAME" <<'PY' || die "не получилось прописать браузер в $GEMINI_MCP"
+import json, os, sys
+path, port, name = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = open(path, encoding="utf-8").read().strip() if os.path.isfile(path) else ""
+cfg = json.loads(raw) if raw else {}
+cfg.setdefault("mcpServers", {})[name] = {
+    "command": "npx",
+    "args": ["-y", "@playwright/mcp@latest", "--cdp-endpoint", f"http://127.0.0.1:{port}"],
+    "disabled": False,
+}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+os.chmod(path, 0o600)
+PY
+  say "браузер прописан агентам на Google (Antigravity): $GEMINI_MCP"
+  GOOGLE_UNITS=${AGENT_BROWSER_GOOGLE_UNITS:-$(systemctl list-units --plain --no-legend 'google-bridge@*' 2>/dev/null | awk '{print $1}')}
+  [ "$GOOGLE_UNITS" = none ] && GOOGLE_UNITS=""
+  for U in $GOOGLE_UNITS; do
+    UNITS+=("${U%.service}")
+  done
+fi
+
+[ "$FOUND" = 1 ] || die "не нашёл ни одного агента (Claude, Grok или Google) — покажи владельцу ls $AGENTS_ROOT"
 
 echo
 echo "ГОТОВО. Браузер работает и поднимается сам после перезагрузки."

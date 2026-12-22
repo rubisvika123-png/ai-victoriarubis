@@ -128,7 +128,7 @@ def replace_claude_reminders(text):
 
 # Skills installed for the whole server: `npx skills add … -g --agent cursor` puts them in ~/.agents/skills (kie.ai,
 # lesson «Генерация картинок и видео», 26.11) — outside every agent folder, so the index must look there too.
-SHARED_SKILLS = [os.path.expanduser("~/.agents/skills")]
+SHARED_SKILLS = [os.path.expanduser("~/.agents/skills"), os.path.expanduser("~/.gemini/config/skills")]
 
 
 def skills_index(copy, shared=None):

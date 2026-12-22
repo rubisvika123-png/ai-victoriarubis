@@ -444,10 +444,13 @@ def setup():
 
     try:
         with open(ROOM_CMD, "w", encoding="utf-8") as f:
-            f.write(f"#!/bin/sh\nexec /usr/bin/python3 {BRIDGE}/grok_room.py \"$@\"\n")
+            f.write(
+                f"#!/bin/sh\nexec env GROK_UNIT={SVC} GROK_ROOM_NAME={os.path.basename(ROOM_CMD)} "
+                f"GROK_ENGINE_LABEL=Google /usr/bin/python3 {BRIDGE}/grok_room.py \"$@\"\n"
+            )
         os.chmod(ROOM_CMD, 0o755)
     except OSError as e:
-        print(f"команда {ROOM_CMD} не поставилась ({e}) — запускай: python3 {BRIDGE}/grok_room.py ИМЯ")
+        print(f"команда {ROOM_CMD} не поставилась ({e}) — запускай: GROK_UNIT={SVC} python3 {BRIDGE}/grok_room.py ИМЯ")
 
     cfg = load_cfg()
     cfg["rules_file"] = "AGENTS.md"
@@ -1061,7 +1064,7 @@ def check(name):
            "-p 'Служебная проверка: ответь одним словом — готов'")
     line("готов" in (r.stdout or "").lower(),
          f"Antigravity отвечает в папке агента ({(r.stdout or r.stderr).strip()[:80]})")
-    say("ПЕРЕНОС ГОТОВ" if ok else "ПЕРЕНОС НЕ ГОТОВ — исправить строки «НЕТ»")
+    say("ПРОВЕРКА ПРОЙДЕНА ✅" if ok else "ЕСТЬ ОШИБКИ — исправить строки «НЕТ»")
     return ok
 
 

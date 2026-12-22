@@ -18,6 +18,8 @@ import time
 
 BASE = os.environ.get("GROK_BRIDGE_DIR", os.path.dirname(os.path.abspath(__file__)))
 SVC = os.environ.get("GROK_UNIT", "grok-bridge")
+ROOM_NAME = os.environ.get("GROK_ROOM_NAME", "grok")
+ENGINE_LABEL = os.environ.get("GROK_ENGINE_LABEL", "Grok")
 SHOW = 20  # lines of history shown on entry
 
 
@@ -87,7 +89,7 @@ def follow(path, start):
 def main(argv):
     names = agents()
     if not names:
-        print("На этом сервере нет Grok-агентов.")
+        print(f"На этом сервере нет {ENGINE_LABEL}-агентов.")
         return 1
     if not argv:
         if len(names) == 1:
@@ -96,7 +98,7 @@ def main(argv):
             print("Агенты на этом сервере:")
             for n in names:
                 print(f"  {n} — {'работает' if is_active(n) else 'СТОИТ'}")
-            print("\nЗайти к агенту: grok ИМЯ, например: grok " + names[0])
+            print(f"\nЗайти к агенту: {ROOM_NAME} ИМЯ, например: {ROOM_NAME} " + names[0])
             return 0
     name = argv[0]
     if name not in names:

@@ -12,7 +12,7 @@
 # Запуск от root (агент запускает сам):
 #   bash /root/<папка агента>/skills/reels-montage/install.sh
 # Повторный запуск безопасен: готовое пропускается.
-# Работает для агентов на Claude Code, GPT (Hermes) и Grok (Cursor).
+# Работает для агентов на Claude Code, GPT (Hermes), Grok (Cursor) и Google (Antigravity).
 # ─────────────────────────────────────────────────────────────────────
 set -uo pipefail
 SRC=$(cd "$(dirname "$0")" && pwd)
@@ -60,7 +60,7 @@ cat > "$DST/roughcut.sh" <<'EOF'
 # Нарезка по звуку. Ключ Groq берём из окружения или из настроек агента (урок «навыки и голосовые»).
 set -euo pipefail
 if [ -z "${GROQ_API_KEY:-}" ]; then
-  for f in /root/grok-bridge/*.env /root/ai-*/secrets/*.env /root/*/secrets/*.env /root/.hermes/.env /root/.hermes/profiles/*/.env; do
+  for f in /root/google-bridge/*.env /root/grok-bridge/*.env /root/ai-*/secrets/*.env /root/*/secrets/*.env /root/.hermes/.env /root/.hermes/profiles/*/.env; do
     [ -f "$f" ] || continue
     k=$(grep -m1 '^GROQ_API_KEY=' "$f" 2>/dev/null | cut -d= -f2- | tr -d '"')
     [ -n "$k" ] && { export GROQ_API_KEY="$k"; break; }
@@ -81,6 +81,18 @@ for d in /root/grok-team/*/.claude/skills; do
   [ -d "$d" ] || continue
   rm -f "$d/reels-montage" 2>/dev/null; mkdir -p "$d/reels-montage" && cp "$DST/SKILL.md" "$d/reels-montage/SKILL.md"
 done
+# Агенты на Google (Antigravity, 22.12.2026): навыки в /root/google-team/<имя>/.agents/skills и ~/.agents/skills.
+if [ -d /root/google-team ]; then
+  mkdir -p /root/.agents/skills/reels-montage && cp "$DST/SKILL.md" /root/.agents/skills/reels-montage/SKILL.md
+  for agent_dir in /root/google-team/*/; do
+    [ -d "$agent_dir" ] || continue
+    [ "$(basename "$agent_dir")" = "shared" ] && continue
+    mkdir -p "$agent_dir/.agents/skills/reels-montage" && cp "$DST/SKILL.md" "$agent_dir/.agents/skills/reels-montage/SKILL.md"
+  done
+  if [ -f /etc/google-team.json ] && [ -f /root/google-bridge/grok-sync.py ]; then
+    python3 /root/google-bridge/grok-sync.py --config /etc/google-team.json >/dev/null 2>&1 || true
+  fi
+fi
 
 say "самопроверка"
 "$DST/venv/bin/python" "$DST/tools/build_ass.py" --selftest >/dev/null || die "build_ass не прошёл самопроверку"
