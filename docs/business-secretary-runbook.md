@@ -1,6 +1,6 @@
 # ИИ-секретарь в личном Телеграме владельца (Telegram для бизнеса)
 
-Эта инструкция — **для агента-техспеца (Claude Code, Hermes/GPT или Grok/Cursor)**, а не для владельца.
+Эта инструкция — **для агента-техспеца (Claude Code, Hermes/GPT, Grok/Cursor или Google/Antigravity)**, а не для владельца.
 Владелец даёт команду «поставь мне ИИ-секретаря по docs/business-secretary-runbook.md»,
 ты выполняешь шаги сверху вниз и после каждого коротко, простыми словами, говоришь
 владельцу, что сделано.
@@ -54,6 +54,38 @@ chown -R secretary:secretary $H
   Лимит у секретаря общий с остальными агентами — подписка Grok.
 - Служба (шаг 3) запускается от `root` как написано: скрипт сам вызывает модель от пользователя `secretary`.
   Файл `secretary.env` с токеном бота — только в /root, пользователю `secretary` он недоступен. Не меняй это.
+- Проверка изоляции (после шага 3): `runuser -u secretary -- cat /root/business-secretary/secretary.env` должна
+  ответить «Permission denied». Если файл прочитался — СТОП, напиши владельцу.
+
+## Если ты агент на Google (Antigravity), а не на Claude Code
+
+Claude на сервере нет — секретарь отвечает через Google Antigravity (`agy`, 22.12.2026). Как и на Grok,
+секретарь думает от **отдельного пользователя сервера `secretary`** без доступа к папке `/root` (токены,
+файлы владельца), в пустой папке и с флагом `--sandbox` (без прав на команды). Отличия от шагов ниже,
+всё остальное — так же:
+
+- Скрипт возьми из этой заготовки: `git clone https://github.com/rubisvika123-png/ai-victoriarubis /root/ai-victoriarubis`
+  (если папки ещё нет). «Твоя папка» ниже — `/root/ai-victoriarubis`.
+- Номер владельца — `ALLOWED_CHAT` из файла своего моста (`/root/google-bridge/<твоё имя>.env`).
+- Отдельный пользователь `secretary` со своей копией `agy` и входом в Google (вход копируется с этого же
+  сервера, владельцу ничего подтверждать не нужно; никаких MCP-серверов в его `~/.gemini/config/` не копируем!):
+
+```bash
+id secretary >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin secretary
+chmod 700 /root
+H=/home/secretary
+mkdir -p $H/.gemini/antigravity-cli $H/.gemini/config $H/.local/bin $H/work
+cp /root/.gemini/antigravity-cli/antigravity-oauth-token-unified $H/.gemini/antigravity-cli/
+chmod 600 $H/.gemini/antigravity-cli/antigravity-oauth-token-unified
+AGY_SRC=$(command -v agy || echo /root/.local/bin/agy)
+cp -L "$AGY_SRC" $H/.local/bin/agy && chmod 755 $H/.local/bin/agy
+chown -R secretary:secretary $H
+```
+
+- В `secretary.env` вместо `SECRETARY_MODEL=sonnet` напиши `SECRETARY_ENGINE=google`, `SECRETARY_MODEL=gemini-4-neon-medium` и `SECRETARY_USER=secretary`.
+  Лимит у секретаря общий с остальными агентами — подписка Google AI Pro.
+- Служба (шаг 3) запускается от `root` как написано: скрипт сам вызывает `agy` от пользователя `secretary`.
+  Файл `secretary.env` с токеном бота — только в `/root`, пользователю `secretary` он недоступен. Не меняй это.
 - Проверка изоляции (после шага 3): `runuser -u secretary -- cat /root/business-secretary/secretary.env` должна
   ответить «Permission denied». Если файл прочитался — СТОП, напиши владельцу.
 
